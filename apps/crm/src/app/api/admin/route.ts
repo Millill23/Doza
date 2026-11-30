@@ -1,4 +1,5 @@
 import { handler, ok } from "@/lib/api-auth";
+import { OFFLINE_ONLY_VOLUMES } from "@doza/db/volume-rules";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,7 +32,7 @@ const ENDPOINTS = [
     about:
       "правка: присылать только меняемые поля. volumes, photos и similarIds " +
       "синхронизируются целиком – что не прислано, то удаляется. " +
-      "Объёмы 15, 20 и 25 мл доступны только в офлайн-кассе",
+      `Объёмы ${OFFLINE_ONLY_VOLUMES.join(", ")} мл доступны только в офлайн-кассе`,
   },
   { method: "DELETE", path: "/api/admin/products/:id", about: "снять с витрины (не удаляет)" },
 
