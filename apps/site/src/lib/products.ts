@@ -6,6 +6,7 @@ import {
   type EffectivePromo,
 } from "@doza/db/promos";
 import { effectiveCashbackPercent } from "@doza/db/pricing";
+import { bundleComponentsInclude, hasBundleStock, snapshotBundle } from "@doza/db/bundles";
 import { isSoldOut } from "@doza/db/stock-rules";
 import { OFFLINE_ONLY_VOLUMES } from "@doza/db/volume-rules";
 import type { ProductCard, ProductDetail, FinderProduct, Gender } from "./types";
@@ -30,6 +31,7 @@ type ProductWithRels = {
   brand: { name: string };
   photos: { url: string }[];
   inventory: { quantityMl: number } | null;
+  bundleComponents: Parameters<typeof snapshotBundle>[0];
   volumes: { volumeMl: number; priceByn: unknown; isActive: boolean }[];
   promos: {
     discountPercent: unknown | null;
@@ -81,12 +83,15 @@ function toCard(
     gender: p.gender,
     image: p.photos[0]?.url ?? FALLBACK_IMG,
     priceFrom: prices.length ? Math.min(...prices) : 0,
-    discountPercent: promo.discountPercent,
+    discountPercent: p.bundleComponents.length ? 0 : promo.discountPercent,
     cashbackPercent,
     cashbackBoosted: cashbackPercent > globalPercent,
     // Донышко флакона с витрины убираем: реальный остаток всегда меньше
     // учётного, и заказ на последние миллилитры кончается возвратом денег.
-    soldOut: isSoldOut(p.inventory?.quantityMl ?? 0),
+    soldOut: p.bundleComponents.length
+      ? prices.length === 0 || !hasBundleStock(p.bundleComponents)
+      : isSoldOut(p.inventory?.quantityMl ?? 0),
+    isBundle: p.bundleComponents.length > 0,
   };
 }
 
@@ -109,6 +114,7 @@ const cardInclude = {
   volumes: { where: { isActive: true, volumeMl: { notIn: OFFLINE_ONLY_VOLUMES } } },
   promos: { select: promoSelect },
   inventory: { select: { quantityMl: true } },
+  bundleComponents: bundleComponentsInclude,
 };
 
 export async function getProducts(
@@ -147,7 +153,8 @@ export async function getProduct(slug: string): Promise<ProductDetail | null> {
       photos: { orderBy: { sortOrder: "asc" } },
       volumes: { ...cardInclude.volumes, orderBy: { volumeMl: "asc" } },
       promos: { select: promoSelect },
-      inventory: { select: { quantityMl: true } },
+      inventory: cardInclude.inventory,
+      bundleComponents: bundleComponentsInclude,
     },
   });
 
@@ -181,6 +188,7 @@ export async function getProduct(slug: string): Promise<ProductDetail | null> {
     notesMid: p.notesMid ?? undefined,
     notesBase: p.notesBase ?? undefined,
     description: p.description ?? undefined,
+    bundleComponents: snapshotBundle(p.bundleComponents),
     volumes: p.volumes.map((v) => ({
       volumeMl: v.volumeMl,
       priceByn: Number(v.priceByn),
@@ -204,7 +212,7 @@ export async function getBrands(): Promise<string[]> {
 export async function getFinderProducts(): Promise<FinderProduct[]> {
   const [products, globalPercent, globalPromo] = await Promise.all([
     prisma.product.findMany({
-      where: { isArchived: false },
+      where: { isArchived: false, bundleComponents: { none: {} } },
       include: {
         ...cardInclude,
         similarTo: { select: { similarId: true } },

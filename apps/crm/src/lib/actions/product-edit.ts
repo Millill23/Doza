@@ -46,9 +46,10 @@ export async function duplicateProduct(id: number) {
   await requireRole(["admin"]);
   const src = await prisma.product.findUnique({
     where: { id },
-    include: { volumes: true, photos: true },
+    include: { volumes: true, photos: true, _count: { select: { bundleComponents: true } } },
   });
   if (!src) throw new Error("Товар не найден");
+  if (src._count.bundleComponents) throw new Error("Копирование доступно для отдельных ароматов");
 
   const slug = await uniqueSlug(slugify(`${src.name}-kopiya`));
   const copy = await prisma.product.create({

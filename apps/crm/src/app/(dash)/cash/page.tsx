@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@doza/db";
+import { bundleComponentsInclude, hasBundleStock, snapshotBundle } from "@doza/db/bundles";
 import { pickActivePromo, getGlobalPromo, getActiveSuperPromo } from "@doza/db/promos";
 import { requireRole } from "@/lib/session";
 import { listActivePromoCodes } from "@doza/db/promo-codes";
@@ -15,6 +16,7 @@ export default async function CashPage() {
     where: { isArchived: false },
     include: {
       brand: { select: { name: true } },
+      bundleComponents: bundleComponentsInclude,
       volumes: { where: { isActive: true }, orderBy: { volumeMl: "asc" } },
       promos: {
         select: {
@@ -79,6 +81,8 @@ export default async function CashPage() {
       id: p.id,
       name: p.name,
       brand: p.brand.name,
+      bundleComponents: snapshotBundle(p.bundleComponents),
+      soldOut: !hasBundleStock(p.bundleComponents, 0),
       // Адресная акция товара или акция «на все товары» – что больше.
       discountPercent: Math.max(
         pickActivePromo(

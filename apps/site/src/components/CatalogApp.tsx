@@ -100,8 +100,11 @@ export default function CatalogApp({
 
   const fuse = useMemo(
     () =>
-      new Fuse(products, {
-        keys: ["name", "brand"],
+      new Fuse(products.map((p) => ({
+        ...p,
+        kindLabel: p.isBundle ? "подарочный набор" : "",
+      })), {
+        keys: ["name", "brand", "kindLabel"],
         threshold: 0.4, // терпимость к опечаткам
         ignoreLocation: true,
       }),
@@ -289,13 +292,13 @@ export default function CatalogApp({
           />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-ink-700/90 to-transparent" />
           <span className="absolute left-3 top-3 rounded-full border border-gold-500/30 bg-ink-900/70 px-2.5 py-1 text-[11px] font-light text-gold-400 backdrop-blur-sm">
-            {GENDER_LABELS[p.gender]}
+            {p.isBundle ? "Подарочный набор" : GENDER_LABELS[p.gender]}
           </span>
           {/* Плашка «закончился». Карточку не прячем: аромат вернётся, а по
               названию его ищут и приходят из поиска. */}
           {p.soldOut && (
             <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 bg-ink-900/85 py-2 text-center text-xs font-semibold uppercase tracking-luxe text-ivory backdrop-blur-sm">
-              Закончился
+              {p.isBundle ? "Нет в наличии" : "Закончился"}
             </span>
           )}
           {disc > 0 && (
@@ -323,10 +326,10 @@ export default function CatalogApp({
                   <span className="mr-1.5 text-sm font-light text-ivory-faint line-through">
                     {p.priceFrom.toFixed(2)}
                   </span>
-                  от {formatByn(finalFrom)}
+                  {!p.isBundle && "от "}{formatByn(finalFrom)}
                 </>
               ) : (
-                <>от {formatByn(p.priceFrom)}</>
+                <>{!p.isBundle && "от "}{formatByn(p.priceFrom)}</>
               )}
             </span>
           </div>
@@ -359,6 +362,16 @@ export default function CatalogApp({
         </span>
         <span className="shrink-0 text-sm text-gold-400">Выбрать →</span>
       </a>
+
+      {products.some((p) => p.isBundle) && (
+        <a
+          href="/?brands=DOZA"
+          className="mb-4 flex items-center justify-between gap-4 rounded-2xl border border-gold-600/50 bg-ink-800/60 px-5 py-3.5 transition-colors hover:border-gold-500"
+        >
+          <span className="text-sm text-ivory">Подарочные наборы DOZA</span>
+          <span className="shrink-0 text-sm text-gold-400">Смотреть →</span>
+        </a>
+      )}
 
       {weekly && (
         <button

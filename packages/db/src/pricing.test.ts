@@ -496,3 +496,16 @@ test("промокод не тратит одноразовую скидку п�
   assert.equal(r.net, 80);
   assert.equal(r.kind, "promocode");
 });
+
+test("готовый набор сохраняет цену при скидках и не считается в группе 1+1=3", () => {
+  const bundle = { productId: 99, qty: 1, unitPrice: 50, fixedPrice: true };
+  const perfume = { productId: 1, qty: 2, unitPrice: 60 };
+  const result = priceCart({
+    lines: [bundle, perfume],
+    vipPercent: 20,
+    allProductsPromoPercent: 10,
+    superPromo: { groupSize: 3, isEligible: () => true },
+  });
+  assert.deepEqual(result.lineNet, [50, 96]);
+  assert.equal(result.freeUnits, 0);
+});

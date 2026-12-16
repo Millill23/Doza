@@ -1,7 +1,9 @@
 "use server";
 
 import { prisma } from "@doza/db";
-import { earnPoints } from "@doza/db/loyalty";
+import { physicalStockLines, readBundle } from "@doza/db/bundles";
+import { restoreStock } from "@doza/db/stock";
+import { neededMl } from "@doza/db/stock-rules";
 import { revokeSaleRedemptions } from "@doza/db/certificates";
 import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/session";
@@ -38,6 +40,7 @@ export async function cancelOfflineSale(saleId: number, reason: string) {
       volumeMl: i.volumeMl,
       qty: i.qty,
       priceByn: Number(i.priceByn),
+      bundleComponents: i.bundleComponents,
     })),
   };
 
@@ -45,28 +48,22 @@ export async function cancelOfflineSale(saleId: number, reason: string) {
   let certReturned = 0;
 
   await prisma.$transaction(async (tx) => {
-    // 1. Возврат остатков. Возвращаем отлитое; технологические потери за этот
-    // чек назад не начисляем – это доли миллилитра, а раскручивать накопленный
-    // хвост назад значит городить обратную арифметику ради погрешности,
-    // которая меньше цены деления.
-    for (const item of sale.items) {
-      const delta = item.volumeMl * item.qty;
-      await tx.inventory.upsert({
-        where: { productId: item.productId },
-        update: { quantityMl: { increment: delta } },
-        create: { productId: item.productId, quantityMl: delta },
-      });
-      await tx.inventoryLog.create({
-        data: {
-          productId: item.productId,
-          deltaMl: delta,
-          reason: "offline_sale_cancel",
-          refType: "offline_sale",
-          refId: sale.id,
-          userId,
-        },
-      });
-    }
+    const claimed = await tx.offlineSale.updateMany({
+      where: { id: sale.id, status: "closed" },
+      data: { status: "cancelled" },
+    });
+    if (!claimed.count) throw new Error("Можно отменить только закрытую продажу");
+
+    // Возвращаем отлитые миллилитры. Технологические потери уже понесены.
+    const quantities = neededMl(sale.items.flatMap((item) =>
+      physicalStockLines(item, readBundle(item.bundleComponents)),
+    ));
+    await restoreStock(tx, quantities, {
+      reason: "offline_sale_cancel",
+      refType: "offline_sale",
+      refId: sale.id,
+      userId,
+    });
 
     if (sale.customerId) {
       // 2. Обнуление начисленных за продажу баллов
@@ -125,11 +122,7 @@ export async function cancelOfflineSale(saleId: number, reason: string) {
     // 5. Возврат оплаты сертификатом – тоже без продления срока.
     certReturned = await revokeSaleRedemptions(sale.id, tx);
 
-    // 6. Статус + журнал
-    await tx.offlineSale.update({
-      where: { id: sale.id },
-      data: { status: "cancelled" },
-    });
+    // 6. Журнал изменений
     await tx.offlineSaleEdit.create({
       data: {
         saleId: sale.id,

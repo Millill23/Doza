@@ -1,5 +1,9 @@
 import type { APIRoute } from "astro";
 import { prisma } from "@doza/db";
+import { physicalStockLines } from "@doza/db/bundles";
+import { getSpillPercent, lockStock, reservedStock, subtractReserved } from "@doza/db/stock";
+import { spillWriteOff } from "@doza/db/spill-rules";
+import { neededMl, shortageMessage, shortages } from "@doza/db/stock-rules";
 import { getBalance, spendPoints } from "@doza/db/loyalty";
 import { requestConsent } from "@doza/db/consent";
 import { findUsablePromoCode } from "@doza/db/promo-codes";
@@ -271,61 +275,91 @@ export const POST: APIRoute = async ({ request, cookies }) => {
     }
   }
 
-  // Создание заказа
-  const order = await prisma.order.create({
-    data: {
-      customerId: customer.id,
-      customerName: name,
-      customerPhone: phone,
-      status: "new",
-      deliveryType,
-      ...(shipTo
-        ? {
-            recipientLastName: shipTo.lastName,
-            recipientFirstName: shipTo.firstName,
-            recipientMiddleName: shipTo.middleName,
-            postalCode: shipTo.postalCode,
-            region: shipTo.region,
-            city: shipTo.city,
-            address: shipTo.address,
-          }
-        : {}),
-      ...(office && recipient
-        ? {
-            europostOfficeCode: office.code,
-            europostOfficeText: office.text,
-            recipientPhone: recipient.phone,
-            recipientLastName: recipient.lastName,
-            recipientFirstName: recipient.firstName,
-            recipientMiddleName: recipient.middleName,
-          }
-        : {}),
-      comment: (body.comment ?? "").trim() || null,
-      isExpress: delivery.express,
-      promoCodeId: promo?.id ?? null,
-      totalByn: total,
-      deliveryFeeByn: delivery.fee,
-      loyaltySpentByn: loyaltySpent,
-      items: {
-        create: orderItems.map((i) => ({
-          productId: i.productId,
-          volumeMl: i.volumeMl,
-          qty: i.qty,
-          priceByn: i.priceByn,
-        })),
-      },
-      certificates: {
-        create: quote.certificates.map((c) => ({
-          denomination: c.denomination,
-          priceByn: c.priceByn,
-          sendBySms: c.sendBySms,
-          recipientPhone: c.recipientPhone,
-          recipientName: c.recipientName,
-          message: c.message,
-        })),
-      },
-    },
-  });
+  // Резервируем физические ароматы на время оплаты. Пока банк ждёт, другой
+  // заказ или касса видит только остаток за вычетом этого резерва.
+  const stockLines = orderItems.flatMap((item) =>
+    physicalStockLines(item, item.bundleComponents, item.label),
+  );
+  // Пока заказ ждёт оплаты, технологический хвост может измениться.
+  // Резервируем объём с максимальной возможной потерей для этого розлива.
+  const spillPercent = await getSpillPercent();
+  const labels = new Map(stockLines.map((line) => [line.productId, line.label]));
+  const reservations = [...neededMl(stockLines)].map(([productId, ml]) => ({
+    productId,
+    quantityMl: spillWriteOff(ml, spillPercent, 99).deductMl,
+  }));
+  const reservedLines = reservations.map(({ productId, quantityMl }) => ({
+    productId, volumeMl: quantityMl, qty: 1, label: labels.get(productId) ?? "",
+  }));
+  let order;
+  try {
+    order = await prisma.$transaction(async (tx) => {
+      const ids = reservations.map((row) => row.productId);
+      const stock = await lockStock(tx, ids);
+      const available = subtractReserved(stock, await reservedStock(tx, ids));
+      const missing = shortages(reservedLines, available);
+      if (missing.length) throw new CartError(shortageMessage(missing));
+      return tx.order.create({
+        data: {
+          customerId: customer.id,
+          customerName: name,
+          customerPhone: phone,
+          status: "new",
+          deliveryType,
+          ...(shipTo
+            ? {
+                recipientLastName: shipTo.lastName,
+                recipientFirstName: shipTo.firstName,
+                recipientMiddleName: shipTo.middleName,
+                postalCode: shipTo.postalCode,
+                region: shipTo.region,
+                city: shipTo.city,
+                address: shipTo.address,
+              }
+            : {}),
+          ...(office && recipient
+            ? {
+                europostOfficeCode: office.code,
+                europostOfficeText: office.text,
+                recipientPhone: recipient.phone,
+                recipientLastName: recipient.lastName,
+                recipientFirstName: recipient.firstName,
+                recipientMiddleName: recipient.middleName,
+              }
+            : {}),
+          comment: (body.comment ?? "").trim() || null,
+          isExpress: delivery.express,
+          promoCodeId: promo?.id ?? null,
+          totalByn: total,
+          deliveryFeeByn: delivery.fee,
+          loyaltySpentByn: loyaltySpent,
+          ...(reservations.length ? { stockReservations: { createMany: { data: reservations } } } : {}),
+          items: {
+            create: orderItems.map((i) => ({
+              productId: i.productId,
+              volumeMl: i.volumeMl,
+              qty: i.qty,
+              priceByn: i.priceByn,
+              bundleComponents: i.bundleComponents?.map((part) => ({ ...part })),
+            })),
+          },
+          certificates: {
+            create: quote.certificates.map((c) => ({
+              denomination: c.denomination,
+              priceByn: c.priceByn,
+              sendBySms: c.sendBySms,
+              recipientPhone: c.recipientPhone,
+              recipientName: c.recipientName,
+              message: c.message,
+            })),
+          },
+        },
+      });
+    });
+  } catch (e) {
+    if (e instanceof CartError) return bad(e.message);
+    throw e;
+  }
 
   // Фактическое списание баллов с привязкой к заказу
   if (loyaltySpent > 0) {

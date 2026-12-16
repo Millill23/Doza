@@ -101,10 +101,10 @@ const pixelContent = contentParams({
       <!-- Инфо -->
       <div>
         <p class="mb-2 text-sm font-medium uppercase tracking-luxe text-gold-500">
-          {product.brand}
+          {product.isBundle ? "Подарочный набор DOZA" : product.brand}
         </p>
         <h1 class="mb-3 font-serif text-4xl font-semibold text-ivory sm:text-5xl">
-          {product.name}
+          {product.isBundle ? "«" + product.name + "»" : product.name}
         </h1>
         <div class="mb-6 flex flex-wrap items-center gap-2">
           <span
@@ -114,7 +114,7 @@ const pixelContent = contentParams({
           </span>
           {product.soldOut && (
             <span class="inline-flex items-center gap-1.5 rounded-full border border-ink-600 bg-ink-800 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-ivory-muted">
-              Закончился
+              {product.isBundle ? "Нет в наличии" : "Закончился"}
             </span>
           )}
           {!product.soldOut && product.discountPercent > 0 && (
@@ -139,6 +139,20 @@ const pixelContent = contentParams({
           </p>
         )}
 
+        {product.bundleComponents && (
+          <section class="mb-8">
+            <h2 class="mb-3 text-xs font-medium uppercase tracking-luxe text-gold-500">Состав набора</h2>
+            <ul class="divide-y divide-ink-600/60">
+              {product.bundleComponents.map((part) => (
+                <li class="flex justify-between gap-4 py-2 text-sm text-ivory">
+                  <span>{part.label}</span>
+                  <span class="shrink-0 text-gold-400">{part.volumeMl} мл</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <VolumeSelector
           client:load
           productId={product.id}
@@ -148,6 +162,7 @@ const pixelContent = contentParams({
           volumes={product.volumes}
           discountPercent={product.discountPercent}
           soldOut={product.soldOut}
+          isBundle={product.isBundle}
         />
       </div>
     </div>

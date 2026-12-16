@@ -83,7 +83,7 @@ export async function buildUpsell(lines: CartLine[]): Promise<UpsellItem[]> {
   if (ids.length === 0) return [];
 
   const products = await prisma.product.findMany({
-    where: { id: { in: ids }, isArchived: false },
+    where: { id: { in: ids }, isArchived: false, bundleComponents: { none: {} } },
     include: {
       brand: { select: { name: true } },
       photos: { orderBy: { sortOrder: "asc" }, take: 1 },

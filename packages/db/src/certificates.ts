@@ -7,7 +7,7 @@
  */
 
 import crypto from "node:crypto";
-import { prisma } from "./index";
+import { prisma, type Prisma } from "./index";
 import { earnPoints, getBalance } from "./loyalty";
 import {
   generateCertificateCode,
@@ -242,9 +242,9 @@ export async function redeemCertificate(opts: {
   /** Сумма к оплате после скидок и списания баллов. */
   due: number;
   userId?: number | null;
-}): Promise<RedeemResult> {
+}, transaction?: Prisma.TransactionClient): Promise<RedeemResult> {
   const code = normalizeCertificateCode(opts.code);
-  const cert = await prisma.giftCertificate.findUnique({ where: { code } });
+  const cert = await (transaction ?? prisma).giftCertificate.findUnique({ where: { code } });
   if (!cert) throw new CertificateError("Сертификат с таким кодом не найден");
 
   const usable = canRedeem(toState(cert));
@@ -257,7 +257,7 @@ export async function redeemCertificate(opts: {
   if (applied <= 0)
     throw new CertificateError("По этому чеку списывать с сертификата нечего");
 
-  return prisma.$transaction(async (tx) => {
+  const redeem = async (tx: Prisma.TransactionClient) => {
     const claimed = await tx.giftCertificate.updateMany({
       where: { id: cert.id, balanceByn: cert.balanceByn, status: "new" },
       data: {
@@ -283,7 +283,8 @@ export async function redeemCertificate(opts: {
     });
 
     return { certificateId: cert.id, code, applied, remaining };
-  });
+  };
+  return transaction ? redeem(transaction) : prisma.$transaction(redeem);
 }
 
 /**

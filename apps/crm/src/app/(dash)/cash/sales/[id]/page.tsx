@@ -1,3 +1,4 @@
+import { readBundle } from "@doza/db/bundles";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@doza/db";
@@ -70,7 +71,12 @@ export default async function SaleDetailPage({
               {sale.items.map((i) => (
                 <li key={i.id} className="flex justify-between py-3 text-sm">
                   <span className="text-ivory">
-                    {i.product.brand.name} – {i.product.name}, {i.volumeMl} мл × {i.qty}
+                    {i.product.brand.name} – {i.product.name}, {i.bundleComponents ? "набор" : i.volumeMl + " мл"} × {i.qty}
+                    {i.bundleComponents && (
+                      <span className="mt-1 block text-xs text-ivory-muted">
+                        {readBundle(i.bundleComponents).map((part) => part.label + " " + part.volumeMl + " мл").join(" · ")}
+                      </span>
+                    )}
                   </span>
                   <span className="text-gold-400">{formatByn(Number(i.priceByn) * i.qty)}</span>
                 </li>

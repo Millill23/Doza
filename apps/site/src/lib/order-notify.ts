@@ -1,3 +1,4 @@
+import { readBundle } from "@doza/db/bundles";
 import { prisma } from "@doza/db";
 import { formatByn } from "@doza/shared";
 import {
@@ -75,9 +76,13 @@ export async function notifyOrder(orderId: number, note: string): Promise<void> 
       : "",
     ``,
     `<b>Состав:</b>`,
-    ...order.items.map(
-      (i) =>
-        `• ${tgEscape(`${i.product.brand.name} ${i.product.name}, ${i.volumeMl} мл ×${i.qty}`)} – ${formatByn(Number(i.priceByn) * i.qty)}`,
+    ...order.items.flatMap(
+      (item) => {
+        const bundle = readBundle(item.bundleComponents);
+        const unit = bundle.length ? "набор" : item.volumeMl + " мл";
+        const title = `• ${tgEscape(item.product.brand.name + " " + item.product.name)}, ${unit} ×${item.qty} – ${formatByn(Number(item.priceByn) * item.qty)}`;
+        return [title, ...bundle.map((part) => `   ◦ ${tgEscape(part.label)} – ${part.volumeMl} мл на набор`)];
+      },
     ),
     ``,
     `Сумма: <b>${formatByn(Number(order.totalByn))}</b>`,

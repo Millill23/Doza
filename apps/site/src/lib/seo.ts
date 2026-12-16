@@ -46,6 +46,12 @@ export interface SeoMeta {
 
 /** FAQ, автоматически собранный из полей товара (для страницы + FAQPage schema). */
 export function productFaq(p: ProductDetail): { q: string; a: string }[] {
+  if (p.isBundle) {
+    return [{
+      q: "Как заказать набор «" + p.name + "»?",
+      a: "Добавьте набор в корзину и оформите заказ. Оплата картой онлайн, доставка по Беларуси или самовывоз.",
+    }];
+  }
   const faq: { q: string; a: string }[] = [];
   const title = `${p.brand} ${p.name}`;
   const volumes = p.volumes.map((v) => `${v.volumeMl} мл`).join(", ");
@@ -82,6 +88,10 @@ export function productFaq(p: ProductDetail): { q: string; a: string }[] {
 
 /** SEO-текст описания (если у товара нет своего описания – генерируем из полей). */
 export function productSeoText(p: ProductDetail): string {
+  if (p.isBundle) {
+    const parts = p.bundleComponents?.map((part) => part.label + " " + part.volumeMl + " мл") ?? [];
+    return "Подарочный набор DOZA «" + p.name + "» за " + byn(p.priceFrom) + ". В наборе " + parts.join(", ") + ".";
+  }
   if (p.description && p.description.length > 40) return p.description;
   const notes = [p.notesTop, p.notesMid, p.notesBase].filter(Boolean).join(", ");
   const g = GENDER_LABELS[p.gender].toLowerCase();
@@ -102,9 +112,9 @@ export function productMeta(p: ProductDetail): SeoMeta {
     "@type": "Product",
     name: `${p.brand} ${p.name}`,
     brand: { "@type": "Brand", name: p.brand },
-    category: "Парфюмерия",
+    category: p.isBundle ? "Подарочные наборы" : "Парфюмерия",
     description: productSeoText(p),
-    image: p.image,
+    image: new URL(p.image, SITE_URL).href,
     audience: { "@type": "PeopleAudience", suggestedGender: p.gender },
     offers: {
       "@type": "Offer",
@@ -141,8 +151,8 @@ export function productMeta(p: ProductDetail): SeoMeta {
   };
 
   return {
-    title,
-    description,
+    title: p.isBundle ? "Подарочный набор «" + p.name + "» | DOZA" : title,
+    description: p.isBundle ? productSeoText(p) : description,
     canonical: url,
     ogImage: p.image,
     jsonLd: [productLd, faqLd, breadcrumbLd],

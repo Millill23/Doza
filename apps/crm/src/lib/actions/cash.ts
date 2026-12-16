@@ -11,8 +11,10 @@ import {
 import { priceCart } from "@doza/db/pricing";
 import { createSmsCode, verifySmsCode } from "@doza/db/sms-codes";
 import { lookupCertificate, redeemCertificate } from "@doza/db/certificates";
-import { justRanLow, lowStockMessage } from "@doza/db/stock-rules";
-import { writeOffStock, getSpillPercent } from "@doza/db/stock";
+import { justRanLow, lowStockMessage, neededMl, shortageMessage, shortages } from "@doza/db/stock-rules";
+import { writeOffStock, getSpillPercent, lockStock, reservedStock, subtractReserved } from "@doza/db/stock";
+import { spillWriteOff } from "@doza/db/spill-rules";
+import { bundleComponentsInclude, physicalStockLines, snapshotBundle } from "@doza/db/bundles";
 import { findUsablePromoCode } from "@doza/db/promo-codes";
 
 /** Перенос строки в тексте уведомления. */
@@ -196,20 +198,24 @@ export async function createOfflineSale(input: CreateSaleInput) {
   const volumeRecords = await prisma.productVolume.findMany({
     where: {
       isActive: true,
+      product: { isArchived: false },
       OR: items.map((i) => ({ productId: i.productId, volumeMl: i.volumeMl })),
     },
+    include: { product: { include: { brand: true, bundleComponents: bundleComponentsInclude } } },
   });
-  const priceMap = new Map<string, number>();
-  for (const v of volumeRecords)
-    priceMap.set(`${v.productId}:${v.volumeMl}`, Number(v.priceByn));
+  const volumeMap = new Map(volumeRecords.map((v) => [`${v.productId}:${v.volumeMl}`, v]));
 
   let total = 0;
   const resolved = items.map((i) => {
-    const price = priceMap.get(`${i.productId}:${i.volumeMl}`);
-    if (price == null) throw new Error("Позиция недоступна");
+    const record = volumeMap.get(`${i.productId}:${i.volumeMl}`);
+    if (!record) throw new Error("Позиция недоступна");
     const qty = Math.max(1, Math.floor(i.qty || 1));
-    total += price * qty;
-    return { ...i, qty, priceByn: price };
+    if (!Number.isSafeInteger(qty)) throw new Error("Некорректное количество товара");
+    const priceByn = Number(record.priceByn);
+    const bundleComponents = snapshotBundle(record.product.bundleComponents);
+    const name = `${record.product.brand.name} ${record.product.name}`;
+    total += priceByn * qty;
+    return { ...i, qty, priceByn, name, bundleComponents, atomizerId: bundleComponents ? null : i.atomizerId };
   });
   total = Math.round(total * 100) / 100;
 
@@ -298,6 +304,7 @@ export async function createOfflineSale(input: CreateSaleInput) {
       productId: r.productId,
       qty: r.qty,
       unitPrice: r.priceByn,
+      fixedPrice: Boolean(r.bundleComponents),
     })),
     vipPercent: vipPct,
     socialPercent: socialPct,
@@ -341,86 +348,90 @@ export async function createOfflineSale(input: CreateSaleInput) {
       );
   }
 
-  // Создание закрытой продажи
-  const sale = await prisma.offlineSale.create({
-    data: {
-      sellerId,
-      createdById,
-      discountKind: priced.discount > 0 ? priced.kind : null,
-      promoCodeId: promoCode?.id ?? null,
-      customerId,
-      status: "closed",
-      totalByn: saleTotal,
-      discountByn: totalDiscount,
-      loyaltySpentByn: loyaltySpent,
-      closedAt: new Date(),
-      items: {
-        create: resolved.map((r) => ({
-          productId: r.productId,
-          volumeMl: r.volumeMl,
-          qty: r.qty,
-          priceByn: r.priceByn,
-          atomizerId: r.atomizerId ?? null,
-        })),
-      },
-    },
-  });
+  // Остатки и чек фиксируются вместе. Одинаковый аромат в наборе и отдельной
+  // позиции расходует один складской остаток.
+  const stockLines = resolved.flatMap((line) => physicalStockLines(line, line.bundleComponents, line.name));
+  const mlPerProduct = neededMl(stockLines);
+  const spillPercent = await getSpillPercent();
+  const { sale, ranLow, certPaid, certRemaining } = await prisma.$transaction(async (tx) => {
+    const stock = await lockStock(tx, mlPerProduct.keys());
+    const reserved = await reservedStock(tx, [...mlPerProduct.keys()]);
+    const available = subtractReserved(stock, reserved);
+    const checkedLines = resolved.some((line) => line.bundleComponents)
+      ? stockLines
+      : stockLines.filter((line) => reserved.has(line.productId));
+    const checkedQuantities = neededMl(checkedLines);
+    const carries = spillPercent && checkedQuantities.size > 0
+      ? await tx.inventory.findMany({
+          where: { productId: { in: [...checkedQuantities.keys()] } },
+          select: { productId: true, spillCarry: true },
+        })
+      : [];
+    const carried = new Map(carries.map((row) => [row.productId, row.spillCarry]));
+    const labels = new Map(stockLines.map((line) => [line.productId, line.label]));
+    const required = [...checkedQuantities].map(([productId, ml]) => ({
+      productId,
+      volumeMl: spillWriteOff(ml, spillPercent, carried.get(productId)).deductMl,
+      qty: 1,
+      label: labels.get(productId) ?? "",
+    }));
+    const missing = shortages(required, available, 0);
+    if (missing.length) throw new Error(shortageMessage(missing));
 
-  // Оплата сертификатом. Списываем после создания чека: списание без чека –
-  // это деньги, которые некуда вернуть при отмене.
-  let certPaid = 0;
-  let certRemaining = 0;
-  if (certCode) {
-    const red = await redeemCertificate({
-      code: certCode,
-      saleId: sale.id,
-      due: dueAfterPoints,
-      userId: actorId,
+    const sale = await tx.offlineSale.create({
+      data: {
+        sellerId,
+        createdById,
+        discountKind: priced.discount > 0 ? priced.kind : null,
+        promoCodeId: promoCode?.id ?? null,
+        customerId,
+        status: "closed",
+        totalByn: saleTotal,
+        discountByn: totalDiscount,
+        loyaltySpentByn: loyaltySpent,
+        closedAt: new Date(),
+        items: {
+          create: resolved.map((r) => ({
+            productId: r.productId,
+            volumeMl: r.volumeMl,
+            qty: r.qty,
+            priceByn: r.priceByn,
+            atomizerId: r.atomizerId ?? null,
+            bundleComponents: r.bundleComponents?.map((part) => ({ ...part })),
+          })),
+        },
+      },
     });
-    certPaid = red.applied;
-    certRemaining = red.remaining;
-  }
+
+    const redemption = certCode
+      ? await redeemCertificate({ code: certCode, saleId: sale.id, due: dueAfterPoints, userId: actorId }, tx)
+      : null;
+
+    const ranLow: { name: string; afterMl: number }[] = [];
+    for (const [productId, ml] of mlPerProduct) {
+      const after = await writeOffStock({
+        productId,
+        ml,
+        reason: "offline_sale",
+        refType: "offline_sale",
+        refId: sale.id,
+        userId: actorId,
+        spillPercent,
+      }, tx);
+      if (justRanLow(after.beforeMl, after.afterMl)) {
+        const name = labels.get(productId) ?? String(productId);
+        ranLow.push({ name, afterMl: after.afterMl });
+      }
+    }
+
+    return { sale, ranLow, certPaid: redemption?.applied ?? 0, certRemaining: redemption?.remaining ?? 0 };
+  });
 
   // Скидку списываем, только если она действительно сработала. Когда выгоднее
   // оказались VIP или акция, разовая скидка остаётся у клиента на следующий раз.
   let dateRewardUsed = false;
   if (dateReward && priced.kind === "date") {
     dateRewardUsed = await consumeDateReward(dateReward.id, sale.id);
-  }
-
-  // Списание остатков. По товару целиком: две позиции одного аромата льются
-  // из одного флакона, и порознь порог «заканчивается» они бы не пересекли.
-  const mlPerProduct = new Map<number, number>();
-  for (const r of resolved) {
-    mlPerProduct.set(
-      r.productId,
-      (mlPerProduct.get(r.productId) ?? 0) + r.volumeMl * r.qty,
-    );
-  }
-
-  const ranLow: { name: string; afterMl: number }[] = [];
-  const spillPercent = await getSpillPercent();
-  for (const [productId, ml] of mlPerProduct) {
-    // В журнале остатков фиксируем того, кто фактически провёл операцию.
-    const after = await writeOffStock({
-      productId,
-      ml,
-      reason: "offline_sale",
-      refType: "offline_sale",
-      refId: sale.id,
-      userId: actorId,
-      spillPercent,
-    });
-    if (justRanLow(after.beforeMl, after.afterMl)) {
-      const p = await prisma.product.findUnique({
-        where: { id: productId },
-        select: { name: true, brand: { select: { name: true } } },
-      });
-      ranLow.push({
-        name: p ? `${p.brand.name} ${p.name}` : `товар ${productId}`,
-        afterMl: after.afterMl,
-      });
-    }
   }
 
   // Продажу это не держит: деньги уже взяты, чек закрыт.
@@ -518,7 +529,7 @@ export async function createOfflineSale(input: CreateSaleInput) {
     const lines = resolved
       .map(
         (r) =>
-          `• ${nameMap.get(r.productId) ?? "?"} – ${r.volumeMl} мл ×${r.qty} = ${(
+          `• ${nameMap.get(r.productId) ?? "?"} – ${r.bundleComponents ? "набор" : r.volumeMl + " мл"} ×${r.qty} = ${(
             r.priceByn * r.qty
           ).toFixed(2)} BYN`,
       )

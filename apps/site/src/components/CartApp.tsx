@@ -68,6 +68,7 @@ interface CartItem {
   brand: string;
   image: string;
   volumeMl: number;
+  isBundle?: boolean;
   priceByn: number;
   qty: number;
 }
@@ -452,7 +453,7 @@ export default function CartApp() {
                 {item.brand}
               </div>
               <h3 className="font-serif text-lg text-ivory">{item.name}</h3>
-              <span className="text-sm text-ivory-muted">{item.volumeMl} мл</span>
+              <span className="text-sm text-ivory-muted">{item.isBundle ? "Подарочный набор" : item.volumeMl + " мл"}</span>
               <div className="mt-auto flex items-center justify-between pt-2">
                 <div className="flex items-center gap-2">
                   <button

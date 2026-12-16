@@ -34,7 +34,7 @@ const [products, brands, weeklyPromo, superPromo] = await Promise.all([
 ]);
 
 const showSuperPromoBanner =
-  superPromo?.groupSize === 3 && products.some((product) => superPromo.isEligible(product.id));
+  superPromo?.groupSize === 3 && products.some((product) => !product.isBundle && superPromo.isEligible(product.id));
 
 // Подборку показываем, только если в ней остались живые товары: пустая
 // вывеска ведёт покупателя на пустой каталог.

@@ -41,6 +41,7 @@
     "./stock-rules": "./src/stock-rules.ts",
     "./volume-rules": "./src/volume-rules.ts",
     "./stock": "./src/stock.ts",
+    "./bundles": "./src/bundles.ts",
     "./spill-rules": "./src/spill-rules.ts",
     "./promo-codes": "./src/promo-codes.ts",
     "./promo-code-rules": "./src/promo-code-rules.ts",

@@ -11,6 +11,7 @@ interface Props {
   discountPercent?: number;
   /** Остаток ниже порога – аромат снят с продажи. */
   soldOut?: boolean;
+  isBundle?: boolean;
 }
 
 function formatByn(amount: number): string {
@@ -25,6 +26,7 @@ interface CartItem {
   volumeMl: number;
   priceByn: number;
   qty: number;
+  isBundle?: boolean;
 }
 
 function addToCart(item: CartItem) {
@@ -47,6 +49,7 @@ export default function VolumeSelector({
   volumes,
   discountPercent = 0,
   soldOut = false,
+  isBundle = false,
 }: Props) {
   const active = volumes.filter((v) => v.priceByn > 0);
   const [selected, setSelected] = useState<number>(active[0]?.volumeMl ?? 0);
@@ -70,6 +73,7 @@ export default function VolumeSelector({
       volumeMl: current.volumeMl,
       priceByn: price,
       qty: 1,
+      isBundle,
     });
     // Цену шлём со скидкой – ту, по которой товар лёг в корзину.
     trackPixel(
@@ -87,7 +91,7 @@ export default function VolumeSelector({
 
   return (
     <div className="space-y-6">
-      <div>
+      {!isBundle && <div>
         <h3 className="mb-3 text-xs font-medium uppercase tracking-luxe text-gold-500">
           Объём
         </h3>
@@ -124,12 +128,12 @@ export default function VolumeSelector({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="flex items-end justify-between border-t border-ink-600/60 pt-6">
         <div>
           <span className="block text-xs font-light uppercase tracking-wide text-ivory-faint">
-            Цена{d > 0 && <span className="ml-2 text-botanical-300">−{d}%</span>}
+            {isBundle ? "Цена набора" : "Цена"}{d > 0 && <span className="ml-2 text-botanical-300">−{d}%</span>}
           </span>
           {current ? (
             d > 0 ? (
@@ -161,7 +165,7 @@ export default function VolumeSelector({
           }`}
         >
           {soldOut ? (
-            "Закончился"
+            isBundle ? "Нет в наличии" : "Закончился"
           ) : added ? (
             <>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -177,7 +181,7 @@ export default function VolumeSelector({
 
       <p className="text-center text-xs font-light text-ivory-faint">
         {soldOut
-          ? "Флакон закончился, скоро он снова будет в наличии."
+          ? isBundle ? "Набор появится, когда будут в наличии все ароматы." : "Флакон закончился, скоро он снова будет в наличии."
           : "Оплата картой онлайн на защищённой странице банка."}
       </p>
     </div>

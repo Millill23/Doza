@@ -1,3 +1,5 @@
+import { physicalStockLines, readBundle } from "@doza/db/bundles";
+import { neededMl } from "@doza/db/stock-rules";
 import { prisma } from "@doza/db";
 import { applySalesSplits, type SplitRule } from "@doza/db/sales-split";
 
@@ -70,19 +72,17 @@ async function soldMlByProduct(period: Period): Promise<Map<number, number>> {
   const [orderItems, saleItems] = await Promise.all([
     prisma.orderItem.findMany({
       where: { order: { ...SOLD_ORDER, ...(createdAt ? { createdAt } : {}) } },
-      select: { productId: true, volumeMl: true, qty: true },
+      select: { productId: true, volumeMl: true, qty: true, bundleComponents: true },
     }),
     prisma.offlineSaleItem.findMany({
       where: { sale: { status: "closed", ...(createdAt ? { createdAt } : {}) } },
-      select: { productId: true, volumeMl: true, qty: true },
+      select: { productId: true, volumeMl: true, qty: true, bundleComponents: true },
     }),
   ]);
 
-  const ml = new Map<number, number>();
-  for (const i of [...orderItems, ...saleItems]) {
-    ml.set(i.productId, (ml.get(i.productId) ?? 0) + i.volumeMl * i.qty);
-  }
-  return ml;
+  return neededMl([...orderItems, ...saleItems].flatMap((item) =>
+    physicalStockLines(item, readBundle(item.bundleComponents)),
+  ));
 }
 
 export async function topByMl(limit = 10, period: Period = {}) {
@@ -115,7 +115,7 @@ export async function topByMl(limit = 10, period: Period = {}) {
 export async function bottomByMl(limit = 10, period: Period = {}) {
   const [products, sold] = await Promise.all([
     prisma.product.findMany({
-      where: { isArchived: false },
+      where: { isArchived: false, bundleComponents: { none: {} } },
       select: { id: true, name: true, brand: { select: { name: true } } },
     }),
     soldMlByProduct(period),

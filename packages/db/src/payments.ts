@@ -1,8 +1,9 @@
 import { prisma } from "./index";
 import { earnPoints } from "./loyalty";
 import { getCashbackRates } from "./promos";
-import { justRanLow, lowStockMessage } from "./stock-rules";
-import { writeOffStock, getSpillPercent } from "./stock";
+import { justRanLow, lowStockMessage, neededMl } from "./stock-rules";
+import { writeOffStock, getSpillPercent, lockStock } from "./stock";
+import { physicalStockLines, readBundle } from "./bundles";
 
 /**
  * Оплата заказов через bePaid.
@@ -57,13 +58,14 @@ export async function applyPaymentResult(v: VerifiedPayment): Promise<ApplyResul
   if (!payment) return null;
 
   const order = payment.order;
-  const status = v.accepted ? "paid" : v.outcome === "pending" ? "pending" : v.outcome;
+  if (order.paymentStatus === "refunded") return null;
+  const status = v.accepted ? "paid" : v.outcome === "paid" ? "failed" : v.outcome;
 
   await prisma.payment.update({
     where: { id: payment.id },
     data: {
       uid: v.uid,
-      status: v.accepted ? "successful" : v.outcome,
+      status: v.accepted ? "successful" : status === "paid" ? "failed" : status,
       isTest: v.isTest,
       message: v.rejectReason ?? v.message,
       paidAt: v.accepted ? new Date() : null,
@@ -87,8 +89,8 @@ export async function applyPaymentResult(v: VerifiedPayment): Promise<ApplyResul
     // «не оплачен» – и оба начислили бы кешбек и списали остатки. Пометить
     // оплаченным должен ровно один.
     const claimed = await prisma.order.updateMany({
-      where: { id: order.id, paymentStatus: { not: "paid" } },
-      data: { paymentStatus: "paid", paidAt: new Date() },
+      where: { id: order.id, paymentStatus: { notIn: ["paid", "refunded"] } },
+      data: { paymentStatus: "paid", paidAt: new Date(), status: "new" },
     });
     return {
       orderId: order.id,
@@ -102,18 +104,22 @@ export async function applyPaymentResult(v: VerifiedPayment): Promise<ApplyResul
     return { orderId: order.id, paymentStatus: "pending", justPaid: false, pointsRefunded: 0 };
   }
 
-  // Оплата не состоялась. Баллы были списаны при создании заказа, чтобы
-  // никто не потратил их дважды, пока покупатель на странице оплаты, –
-  // теперь возвращаем, иначе они сгорели бы ни за что.
-  const refunded = await refundOrderPoints(order.id);
-  await prisma.order.update({
-    where: { id: order.id },
-    data: { paymentStatus: v.outcome, status: "rejected" },
+  // Оплата не состоялась. Переход из pending снимает резерв, не позволяя
+  // запоздалому отказу отменить уже подтверждённую оплату.
+  const failed = status === "expired" ? "expired" : "failed";
+  const claimed = await prisma.order.updateMany({
+    where: { id: order.id, paymentStatus: "pending" },
+    data: { paymentStatus: failed, status: "rejected" },
   });
-
+  const refunded = claimed.count ? await refundOrderPoints(order.id) : 0;
+  const current = await prisma.order.findUnique({
+    where: { id: order.id },
+    select: { paymentStatus: true },
+  });
+  if (!current || current.paymentStatus === "refunded") return null;
   return {
     orderId: order.id,
-    paymentStatus: v.outcome,
+    paymentStatus: current.paymentStatus,
     justPaid: false,
     pointsRefunded: refunded,
   };
@@ -275,33 +281,43 @@ export async function settlePaidOrder(
   });
   if (!order) return { earned: 0, consumedMl: 0 };
 
-  // Списываем по товару целиком: две позиции одного аромата льются из одного
-  // флакона, и по отдельности порог «заканчивается» они бы не пересекли.
-  const perProduct = new Map<number, number>();
-  for (const item of order.items) {
-    const ml = item.volumeMl * item.qty;
-    perProduct.set(item.productId, (perProduct.get(item.productId) ?? 0) + ml);
-  }
+  const perProduct = neededMl(order.items.flatMap((item) =>
+    physicalStockLines(item, readBundle(item.bundleComponents)),
+  ));
 
   let consumedMl = 0;
   const ranLow: { productId: number; afterMl: number }[] = [];
-  const spillPercent = await getSpillPercent();
+  if (perProduct.size > 0) {
+    const spillPercent = await getSpillPercent();
+    const written = await prisma.$transaction(async (tx) => {
+      const [current] = await tx.$queryRaw<{ payment_status: string }[]>`
+        SELECT payment_status FROM orders WHERE id = ${orderId} FOR UPDATE
+      `;
+      if (current?.payment_status !== "paid") return false;
+      const previous = await tx.inventoryLog.findFirst({
+        where: { refType: "order", refId: orderId, reason: "order_paid" },
+        select: { id: true },
+      });
+      if (previous) return false;
 
-  for (const [productId, ml] of perProduct) {
-    const res = await writeOffStock({
-      productId,
-      ml,
-      reason: "order_paid",
-      refType: "order",
-      refId: order.id,
-      // Списал не сотрудник, а факт оплаты.
-      userId: null,
-      spillPercent,
+      await lockStock(tx, perProduct.keys());
+      for (const [productId, ml] of perProduct) {
+        const res = await writeOffStock({
+          productId,
+          ml,
+          reason: "order_paid",
+          refType: "order",
+          refId: order.id,
+          userId: null,
+          spillPercent,
+        }, tx);
+        consumedMl += ml;
+        if (justRanLow(res.beforeMl, res.afterMl)) ranLow.push({ productId, afterMl: res.afterMl });
+      }
+      await tx.orderStockReservation.deleteMany({ where: { orderId } });
+      return true;
     });
-    consumedMl += ml;
-    if (justRanLow(res.beforeMl, res.afterMl)) {
-      ranLow.push({ productId, afterMl: res.afterMl });
-    }
+    if (!written) return { earned: 0, consumedMl: 0 };
   }
 
   await warnLowStock(ranLow, notify);

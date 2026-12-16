@@ -88,10 +88,10 @@ const finalFrom =
             <span class="mr-1.5 text-sm font-light text-ivory-faint line-through">
               {product.priceFrom.toFixed(2)}
             </span>
-            от {formatByn(finalFrom)}
+            {!product.isBundle && "от "}{formatByn(finalFrom)}
           </>
         ) : (
-          <>от {formatByn(product.priceFrom)}</>
+          <>{!product.isBundle && "от "}{formatByn(product.priceFrom)}</>
         )}
       </span>
       <span

@@ -4,7 +4,9 @@ import { pickActivePromo, getGlobalPromo, getActiveSuperPromo } from "@doza/db/p
 import { upsellPercentFor } from "@doza/db/upsell-rules";
 import { OFFLINE_ONLY_VOLUMES } from "@doza/db/volume-rules";
 import { offerableProductIds } from "./upsell";
-import { shortages, shortageMessage, type StockLine } from "@doza/db/stock-rules";
+import { reservedStock, subtractReserved } from "@doza/db/stock";
+import { shortages, shortageMessage } from "@doza/db/stock-rules";
+import { bundleComponentsInclude, physicalStockLines, snapshotBundle, type BundlePart } from "@doza/db/bundles";
 import {
   certificatePrice,
   validateCertificateLines,
@@ -37,6 +39,7 @@ export interface QuotedLine {
   /** Цена единицы после скидок – она и уходит в позицию заказа. */
   priceByn: number;
   label: string;
+  bundleComponents?: BundlePart[];
 }
 
 export interface QuotedCertificate {
@@ -149,6 +152,7 @@ export async function quoteCart(
   const volumes = await prisma.productVolume.findMany({
     where: {
       isActive: true,
+      product: { isArchived: false },
       volumeMl: { notIn: OFFLINE_ONLY_VOLUMES },
       OR: items.map((i) => ({ productId: i.productId, volumeMl: i.volumeMl })),
     },
@@ -156,6 +160,7 @@ export async function quoteCart(
       product: {
         select: {
           name: true,
+          bundleComponents: bundleComponentsInclude,
           brand: { select: { name: true } },
           promos: {
             select: {
@@ -189,9 +194,10 @@ export async function quoteCart(
     productId: number;
     qty: number;
     unitPrice: number;
+    fixedPrice?: boolean;
     upsellPercent?: number;
   }[] = [];
-  const meta: { volumeMl: number; label: string }[] = [];
+  const meta: { volumeMl: number; label: string; bundle?: BundlePart[] }[] = [];
 
   for (const item of items) {
     const rec = byKey.get(`${item.productId}:${item.volumeMl}`);
@@ -213,15 +219,19 @@ export async function quoteCart(
       promo.discountPercent,
     );
 
+    const bundle = snapshotBundle(rec.product.bundleComponents);
     lines.push({
       productId: item.productId,
       qty,
       unitPrice: Number(rec.priceByn),
+      fixedPrice: Boolean(bundle),
       upsellPercent: upsellPercentFor(item, offered),
     });
+    const name = rec.product.brand.name + " " + rec.product.name;
     meta.push({
       volumeMl: item.volumeMl,
-      label: `${rec.product.brand.name} ${rec.product.name}, ${item.volumeMl} мл ×${qty}`,
+      label: name + (bundle ? " ×" : ", " + item.volumeMl + " мл ×") + qty,
+      bundle,
     });
   }
 
@@ -229,18 +239,18 @@ export async function quoteCart(
   // оплаченный заказ на аромат, которого нет, – это возврат денег, объяснения
   // и подорванное доверие вместо продажи.
   if (opts.checkStock) {
-    const stockLines: StockLine[] = lines.map((l, i) => ({
-      productId: l.productId,
-      volumeMl: meta[i].volumeMl,
-      qty: l.qty,
-      label: meta[i].label.replace(/, \d+ мл ×\d+$/, ""),
-    }));
+    const stockLines = lines.flatMap((line, i) => physicalStockLines(
+      { ...line, volumeMl: meta[i].volumeMl },
+      meta[i].bundle,
+      meta[i].label.replace(/, [0-9]+ мл ×[0-9]+$/, ""),
+    ));
+    const ids = [...new Set(stockLines.map((line) => line.productId))];
     const rows = await prisma.inventory.findMany({
-      where: { productId: { in: [...new Set(lines.map((l) => l.productId))] } },
+      where: { productId: { in: ids } },
       select: { productId: true, quantityMl: true },
     });
     const have = new Map(rows.map((r) => [r.productId, r.quantityMl]));
-    const missing = shortages(stockLines, have);
+    const missing = shortages(stockLines, subtractReserved(have, await reservedStock(prisma, ids)));
     if (missing.length > 0) throw new CartError(shortageMessage(missing));
   }
 
@@ -260,7 +270,7 @@ export async function quoteCart(
       const totalCents = Math.round(priced.lineNet[i] * 100);
       const unitCents = Math.floor(totalCents / l.qty);
       const remainder = totalCents % l.qty;
-      const line = { productId: l.productId, volumeMl: meta[i].volumeMl };
+      const line = { productId: l.productId, volumeMl: meta[i].volumeMl, bundleComponents: meta[i].bundle };
       const label = meta[i].label;
       if (remainder === 0) {
         return [{ ...line, qty: l.qty, priceByn: unitCents / 100, label }];

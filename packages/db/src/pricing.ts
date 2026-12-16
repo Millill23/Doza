@@ -16,6 +16,8 @@ export interface PricingLine {
   qty: number;
   /** Цена за единицу до скидок. */
   unitPrice: number;
+  /** Цена уже задана за готовый набор. */
+  fixedPrice?: boolean;
   /**
    * Скидка допродажи, % – только для этой строки.
    *
@@ -159,7 +161,7 @@ function percentScenario(
   const lineNet: number[] = [];
   let total = 0;
   for (const l of input.lines) {
-    const pct = Math.max(
+    const pct = l.fixedPrice ? 0 : Math.max(
       opts.vip,
       opts.social,
       opts.date,
@@ -189,10 +191,10 @@ function superScenario(
   let eligibleQty = 0;
 
   input.lines.forEach((l, i) => {
-    const pct = promoFor(input, l);
+    const pct = l.fixedPrice ? 0 : promoFor(input, l);
     const unit = unitAfter(l.unitPrice, pct);
     lineNet.push(r2(unit * l.qty));
-    if (rule.isEligible(l.productId)) {
+    if (!l.fixedPrice && rule.isEligible(l.productId)) {
       eligible.push({ lineIndex: i, price: unit, qty: l.qty });
       eligibleQty += l.qty;
     }

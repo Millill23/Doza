@@ -1,4 +1,4 @@
-import { prisma } from "./index";
+import { Prisma, prisma } from "./index";
 import {
   spillWriteOff,
   clampPercent,
@@ -19,6 +19,71 @@ export async function getSpillPercent(): Promise<number> {
     where: { key: SPILL_PERCENT_SETTING },
   });
   return clampPercent(s ? Number(s.value) : 0);
+}
+
+export async function lockStock(tx: Prisma.TransactionClient, productIds: Iterable<number>) {
+  const ids = [...new Set(productIds)];
+  if (ids.length === 0) return new Map<number, number>();
+  const rows = await tx.$queryRaw<{ product_id: number; quantity_ml: number }[]>`
+    SELECT product_id, quantity_ml FROM inventory
+    WHERE product_id IN (${Prisma.join(ids)})
+    ORDER BY product_id FOR UPDATE
+  `;
+  return new Map(rows.map((row) => [row.product_id, row.quantity_ml]));
+}
+
+export async function reservedStock(tx: Prisma.TransactionClient, productIds: number[]) {
+  if (productIds.length === 0) return new Map<number, number>();
+  const now = Date.now();
+  const rows = await tx.orderStockReservation.groupBy({
+    by: ["productId"],
+    where: {
+      productId: { in: productIds },
+      order: {
+        OR: [
+          { paymentStatus: "paid" },
+          {
+            paymentStatus: "pending",
+            OR: [
+              // New checkout can still be waiting for its payment token.
+              { createdAt: { gte: new Date(now - 5 * 60_000) } },
+              // Same window as the gateway reconciliation job.
+              { payments: { some: { createdAt: { gte: new Date(now - 3 * 86_400_000) } } } },
+            ],
+          },
+        ],
+      },
+    },
+    _sum: { quantityMl: true },
+  });
+  return new Map(rows.map((row) => [row.productId, row._sum.quantityMl ?? 0]));
+}
+
+export function subtractReserved(stock: Map<number, number>, reserved: Map<number, number>) {
+  return new Map([...stock].map(([id, ml]) => [id, Math.max(0, ml - (reserved.get(id) ?? 0))]));
+}
+
+interface StockReference {
+  reason: string;
+  refType: string;
+  refId: number;
+  userId: number | null;
+}
+
+export async function restoreStock(
+  tx: Prisma.TransactionClient,
+  quantities: Map<number, number>,
+  ref: StockReference,
+) {
+  await lockStock(tx, quantities.keys());
+  for (const [productId, deltaMl] of quantities) {
+    await tx.inventory.upsert({
+      where: { productId },
+      update: { quantityMl: { increment: deltaMl } },
+      create: { productId, quantityMl: deltaMl },
+    });
+    await tx.inventoryLog.create({ data: { productId, deltaMl, ...ref } });
+  }
 }
 
 export interface WriteOffResult {
@@ -45,8 +110,8 @@ export async function writeOffStock(opts: {
   userId: number | null;
   /** Процент потерь; берётся из настроек вызывающим кодом один раз на чек. */
   spillPercent: number;
-}): Promise<WriteOffResult> {
-  const before = await prisma.inventory.findUnique({
+}, tx: Prisma.TransactionClient = prisma): Promise<WriteOffResult> {
+  const before = await tx.inventory.findUnique({
     where: { productId: opts.productId },
     select: { quantityMl: true, spillCarry: true },
   });
@@ -54,7 +119,7 @@ export async function writeOffStock(opts: {
 
   const spill = spillWriteOff(opts.ml, opts.spillPercent, before?.spillCarry ?? 0);
 
-  const updated = await prisma.inventory.upsert({
+  const updated = await tx.inventory.upsert({
     where: { productId: opts.productId },
     update: {
       quantityMl: { increment: -spill.deductMl },
@@ -68,7 +133,7 @@ export async function writeOffStock(opts: {
     select: { quantityMl: true },
   });
 
-  await prisma.inventoryLog.create({
+  await tx.inventoryLog.create({
     data: {
       productId: opts.productId,
       deltaMl: -opts.ml,
@@ -80,7 +145,7 @@ export async function writeOffStock(opts: {
   });
 
   if (spill.spillMl > 0) {
-    await prisma.inventoryLog.create({
+    await tx.inventoryLog.create({
       data: {
         productId: opts.productId,
         deltaMl: -spill.spillMl,

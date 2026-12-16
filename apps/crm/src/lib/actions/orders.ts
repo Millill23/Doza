@@ -1,6 +1,7 @@
 "use server";
 
 import { prisma } from "@doza/db";
+import { restoreStock } from "@doza/db/stock";
 import { earnPoints } from "@doza/db/loyalty";
 import { getCashbackRates } from "@doza/db/promos";
 import { refundOrderPoints, revokeOrderCashback } from "@doza/db/payments";
@@ -205,30 +206,36 @@ export async function refundOrder(orderId: number, reasonRaw: string) {
   if (undo.revokeCashback) await revokeOrderCashback(order.id, reason);
   if (undo.refundSpentPoints) await refundOrderPoints(order.id);
 
-  if (undo.restoreStock) {
-    for (const item of order.items) {
-      const deltaMl = item.volumeMl * item.qty;
-      await prisma.inventory.upsert({
-        where: { productId: item.productId },
-        update: { quantityMl: { increment: deltaMl } },
-        create: { productId: item.productId, quantityMl: deltaMl },
+  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.order.updateMany({
+      where: { id: orderId, paymentStatus: { not: "refunded" } },
+      data: { status: "refunded", paymentStatus: "refunded" },
+    });
+    if (!claimed.count) return;
+
+    if (undo.restoreStock) {
+      // Для предоплаты возвращаем ровно фактически списанное. Старые заказы,
+      // закрытые до предоплаты, иногда не имеют записей order_paid.
+      const logs = await tx.inventoryLog.findMany({
+        where: { refType: "order", refId: order.id, reason: "order_paid" },
+        select: { productId: true, deltaMl: true },
       });
-      await prisma.inventoryLog.create({
-        data: {
-          productId: item.productId,
-          deltaMl,
-          reason: "order_refund",
-          refType: "order",
-          refId: order.id,
-          userId,
-        },
+      const quantities = new Map<number, number>();
+      for (const log of logs) {
+        quantities.set(log.productId, (quantities.get(log.productId) ?? 0) - log.deltaMl);
+      }
+      if (!logs.length && !order.items.some((item) => item.bundleComponents)) {
+        for (const item of order.items) {
+          quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.volumeMl * item.qty);
+        }
+      }
+      await restoreStock(tx, quantities, {
+        reason: "order_refund",
+        refType: "order",
+        refId: order.id,
+        userId,
       });
     }
-  }
-
-  await prisma.order.update({
-    where: { id: orderId },
-    data: { status: "refunded", paymentStatus: "refunded" },
   });
 
   try {

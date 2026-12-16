@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { bundleComponentsInclude } from "@doza/db/bundles";
 import { prisma } from "@doza/db";
 import { requireRole } from "@/lib/session";
 import { getEditorRefs } from "@/lib/product-editor-data";
@@ -22,6 +23,7 @@ export default async function EditProductPage({
       volumes: { orderBy: { volumeMl: "asc" } },
       photos: { orderBy: { sortOrder: "asc" } },
       similarTo: true,
+      bundleComponents: bundleComponentsInclude,
     },
   });
   if (!product) notFound();
@@ -34,6 +36,16 @@ export default async function EditProductPage({
         ← К товарам
       </Link>
       <h1 className="mb-6 font-serif text-3xl text-ivory">{product.name}</h1>
+      {product.bundleComponents.length > 0 && (
+        <div className="mb-6 rounded-xl border border-ink-600 p-4 text-sm text-ivory-muted">
+          <h2 className="mb-2 text-base text-ivory">Состав подарочного набора</h2>
+          <ul className="space-y-1">
+            {product.bundleComponents.map((part) => (
+              <li key={part.productId}>{part.product.brand.name} {part.product.name} · {part.volumeMl} мл</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ProductEditor
         brands={brands}
         others={others}

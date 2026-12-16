@@ -103,6 +103,17 @@ export async function writeProduct(payload: ProductPayload): Promise<WriteProduc
         });
     const pid = product.id;
 
+    if (payload.id) {
+      const recipe = await tx.bundleComponent.findMany({ where: { bundleId: pid }, select: { volumeMl: true } });
+      if (recipe.length && (
+        payload.volumes.length !== 1 ||
+        payload.volumes[0].volumeMl !== recipe.reduce((sum, part) => sum + part.volumeMl, 0)
+      )) {
+        throw new Error("У подарочного набора должен быть один вариант с общим объёмом из состава");
+      }
+    }
+
+
     // Объёмы
     const existingVols = await tx.productVolume.findMany({ where: { productId: pid } });
     const keepVolIds = new Set(payload.volumes.filter((v) => v.id).map((v) => v.id));
@@ -169,6 +180,9 @@ export async function setStockMl(
   quantityMl: number,
   userId: number | null,
 ): Promise<{ before: number; after: number }> {
+  if (await prisma.bundleComponent.findFirst({ where: { bundleId: productId } })) {
+    throw new Error("Остаток подарочного набора определяется остатками его ароматов");
+  }
   const current = await prisma.inventory.findUnique({ where: { productId } });
   const before = current?.quantityMl ?? 0;
   const after = Math.round(quantityMl);

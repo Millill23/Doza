@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { bundleComponentsInclude } from "@doza/db/bundles";
 import { prisma } from "@doza/db";
 import { formatByn } from "@doza/shared";
 import { GENDER_LABEL } from "@/lib/labels";
@@ -36,6 +37,7 @@ export default async function ProductList({
       lowStockThreshold: true,
       brand: { select: { name: true } },
       inventory: { select: { quantityMl: true } },
+      bundleComponents: bundleComponentsInclude,
       volumes: editable ? { where: { isActive: true }, select: { priceByn: true } } : false,
     },
     orderBy: [{ isArchived: "asc" }, { brand: { name: "asc" } }, { name: "asc" }, { id: "asc" }],
@@ -43,7 +45,8 @@ export default async function ProductList({
 
   if (sort) {
     const direction = sort === "asc" ? 1 : -1;
-    products.sort((a, b) => direction * ((a.inventory?.quantityMl ?? 0) - (b.inventory?.quantityMl ?? 0)));
+    products.sort((a, b) => Number(a.bundleComponents.length > 0) - Number(b.bundleComponents.length > 0) ||
+      direction * ((a.inventory?.quantityMl ?? 0) - (b.inventory?.quantityMl ?? 0)));
   }
 
   return (
@@ -85,6 +88,10 @@ export default async function ProductList({
               </tr>
             )}
             {products.map((product) => {
+              const isBundle = product.bundleComponents.length > 0;
+              const bundleCount = isBundle ? Math.min(...product.bundleComponents.map((part) =>
+                Math.floor(Math.max(0, part.product.inventory?.quantityMl ?? 0) / part.volumeMl),
+              )) : 0;
               const stock = product.inventory?.quantityMl ?? 0;
               const threshold = product.lowStockThreshold ?? 50;
               const prices = product.volumes?.map((volume) => Number(volume.priceByn)) ?? [];
@@ -94,7 +101,7 @@ export default async function ProductList({
                   className={`border-t border-ink-600/40 ${product.isArchived ? "bg-ink-800/50 opacity-50" : "bg-ink-700"}`}
                 >
                   <td className="px-4 py-3">
-                    <div className="text-[11px] uppercase tracking-wide text-gold-500">{product.brand.name}</div>
+                    <div className="text-[11px] uppercase tracking-wide text-gold-500">{isBundle ? "Подарочный набор DOZA" : product.brand.name}</div>
                     <div className="font-serif text-base text-ivory">{product.name}</div>
                     {product.isArchived && <span className="text-xs text-ivory-faint">в архиве</span>}
                   </td>
@@ -103,7 +110,9 @@ export default async function ProductList({
                     <td className="px-4 py-3 text-gold-400">{formatByn(prices.length ? Math.min(...prices) : 0)}</td>
                   )}
                   <td className="px-4 py-3">
-                    {editable ? (
+                    {isBundle ? (
+                      <span className={bundleCount === 0 ? "text-red-300" : "text-ivory"}>По составу · {bundleCount} шт.</span>
+                    ) : editable ? (
                       <StockInput productId={product.id} value={stock} threshold={threshold} />
                     ) : (
                       <span className={stock < threshold ? "text-red-300" : "text-ivory"}>{stock} мл</span>
@@ -118,7 +127,7 @@ export default async function ProductList({
                         >
                           Изменить
                         </Link>
-                        <DuplicateButton productId={product.id} />
+                        {!isBundle && <DuplicateButton productId={product.id} />}
                       </div>
                     </td>
                   )}

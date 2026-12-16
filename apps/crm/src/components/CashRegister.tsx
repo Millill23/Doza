@@ -9,6 +9,7 @@ import {
   checkCertificate,
 } from "@/lib/actions/cash";
 import { applyCertificate, daysLeft } from "@doza/db/certificate-rules";
+import type { BundlePart } from "@doza/db/bundles";
 import { isOfflineOnlyVolume } from "@doza/db/volume-rules";
 import PhoneInput from "@/components/PhoneInput";
 import { ConsentRequestButton } from "@/components/ConsentControls";
@@ -28,6 +29,8 @@ interface ProductOpt {
   id: number;
   name: string;
   brand: string;
+  bundleComponents?: BundlePart[];
+  soldOut: boolean;
   discountPercent: number;
   /** Участвует ли товар в текущей супер-акции. */
   inSuperPromo?: boolean;
@@ -51,6 +54,7 @@ interface CartLine {
   promoDiscount: number;
   inSuperPromo: boolean;
   atomizerId: number | null;
+  isBundle?: boolean;
 }
 
 function byn(n: number) {
@@ -169,7 +173,7 @@ export default function CashRegister({
     if (q)
       list = list.filter(
         (p) =>
-          p.name.toLowerCase().includes(q) || p.brand.toLowerCase().includes(q),
+          (p.brand + " " + (p.bundleComponents ? "подарочный набор " : "") + p.name).toLowerCase().includes(q),
       );
     if (!q && !brandFilter) return list.slice(0, 8);
     return list.slice(0, 60);
@@ -195,6 +199,7 @@ export default function CashRegister({
         productId: l.productId,
         qty: l.qty,
         unitPrice: l.priceByn,
+        fixedPrice: l.isBundle,
       })),
       vipPercent,
       socialPercent,
@@ -259,7 +264,8 @@ export default function CashRegister({
           qty: 1,
           promoDiscount: p.discountPercent || 0,
           inSuperPromo: p.inSuperPromo === true,
-          atomizerId: !isOfflineOnlyVolume(v.volumeMl) && match.length === 1 ? match[0].id : null,
+          isBundle: Boolean(p.bundleComponents),
+          atomizerId: !p.bundleComponents && !isOfflineOnlyVolume(v.volumeMl) && match.length === 1 ? match[0].id : null,
         },
       ];
     });
@@ -481,18 +487,24 @@ export default function CashRegister({
             <div key={p.id} className="rounded-xl border border-ink-600/60 bg-ink-700 p-4">
               <div className="mb-2">
                 <span className="text-[11px] uppercase tracking-wide text-gold-500">
-                  {p.brand}
+                  {p.bundleComponents ? "Подарочный набор DOZA" : p.brand}
                 </span>
                 <div className="font-serif text-base text-ivory">{p.name}</div>
+                {p.bundleComponents && (
+                  <div className="mt-1 text-xs text-ivory-muted">
+                    {p.bundleComponents.map((part) => part.label + " " + part.volumeMl + " мл").join(" · ")}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 {p.volumes.map((v) => (
                   <button
                     key={v.volumeMl}
                     onClick={() => addLine(p, v)}
-                    className="rounded-lg border border-ink-600 px-3 py-1.5 text-xs text-ivory-muted transition-colors hover:border-gold-500 hover:text-gold-300"
+                    disabled={p.soldOut}
+                    className="rounded-lg border border-ink-600 px-3 py-1.5 text-xs text-ivory-muted transition-colors hover:border-gold-500 hover:text-gold-300 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {v.volumeMl} мл{isOfflineOnlyVolume(v.volumeMl) ? " (остаток)" : ""} · {byn(v.priceByn)}
+                    {p.soldOut ? "Нет в наличии" : p.bundleComponents ? "Набор" : v.volumeMl + " мл" + (isOfflineOnlyVolume(v.volumeMl) ? " (остаток)" : "")} · {byn(v.priceByn)}
                   </button>
                 ))}
               </div>
@@ -514,7 +526,7 @@ export default function CashRegister({
                 <div className="flex items-center gap-2 text-sm">
                   <div className="flex-1">
                     <div className="text-ivory">{l.label}</div>
-                    <div className="text-xs text-ivory-faint">{l.volumeMl} мл · {byn(l.priceByn)}</div>
+                    <div className="text-xs text-ivory-faint">{l.isBundle ? "Набор" : l.volumeMl + " мл"} · {byn(l.priceByn)}</div>
                   </div>
                   <div className="flex items-center gap-1">
                     <button onClick={() => setQty(idx, l.qty - 1)} className="h-7 w-7 rounded border border-ink-600 text-ivory-muted hover:border-gold-500">−</button>
@@ -523,7 +535,7 @@ export default function CashRegister({
                   </div>
                   <span className="w-20 text-right text-gold-400">{byn(l.priceByn * l.qty)}</span>
                 </div>
-                {atomizers.some((a) => a.volumeMl === l.volumeMl) && (
+                {!l.isBundle && atomizers.some((a) => a.volumeMl === l.volumeMl) && (
                   <select
                     value={l.atomizerId ?? ""}
                     onChange={(e) =>

@@ -1,3 +1,5 @@
+import type { BundlePart } from "@doza/db/bundles";
+
 export type Gender = "male" | "female" | "unisex";
 
 export interface ProductVolume {
@@ -22,6 +24,7 @@ export interface ProductCard {
   cashbackBoosted: boolean;
   /** Остаток ушёл ниже порога – аромат снят с продажи. */
   soldOut: boolean;
+  isBundle?: boolean;
 }
 
 export interface ProductDetail extends ProductCard {
@@ -30,6 +33,7 @@ export interface ProductDetail extends ProductCard {
   notesBase?: string;
   description?: string;
   volumes: ProductVolume[];
+  bundleComponents?: BundlePart[];
   similar: ProductCard[];
 }
 
