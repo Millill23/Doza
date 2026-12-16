@@ -51,7 +51,10 @@ async function main() {
   const count = await prisma.$transaction(async (tx) => {
     const products = await tx.product.findMany({
       where: { bundleComponents: { none: {} } },
-      select: { id: true, name: true, slug: true, brand: { select: { name: true } } },
+      select: {
+        id: true, name: true, slug: true, isArchived: true,
+        brand: { select: { name: true } },
+      },
     });
     const missing = new Set();
     const resolved = gifts.map(([slug, name, gender, priceByn, parts]) => ({
@@ -60,11 +63,14 @@ async function main() {
         const matches = products.filter((p) =>
           normalize(p.brand.name) === normalize(brand) && normalize(p.name) === normalize(perfume),
         );
-        if (matches.length !== 1) {
+        // Archived duplicates can have stock from the initial import.
+        // When there are duplicates, use the sole active catalog card.
+        const candidates = matches.length > 1 ? matches.filter((p) => !p.isArchived) : matches;
+        if (candidates.length !== 1) {
           missing.add([brand, perfume, matches.map((p) => p.slug).join(", ")].filter(Boolean).join(" / "));
           return [];
         }
-        return [{ productId: matches[0].id, volumeMl, sortOrder }];
+        return [{ productId: candidates[0].id, volumeMl, sortOrder }];
       }),
     }));
 
