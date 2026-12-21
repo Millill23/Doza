@@ -28,6 +28,9 @@ $C build migrate
 echo "==> применение миграций (migrate deploy, БЕЗ seed)"
 $C run --rm migrate sh -c "npx prisma migrate deploy"
 
+echo "==> исправление регистра имён клиентов"
+$C run --rm migrate npx prisma db execute --schema prisma/schema.prisma --file prisma/normalize-customer-names.sql
+
 # nginx резолвит имена контейнеров через переменную (см. nginx/nginx.conf),
 # поэтому новый адрес сайта он подхватывает сам. Конфиг всё же перечитываем:
 # он монтируется файлом и мог поменяться вместе с кодом.

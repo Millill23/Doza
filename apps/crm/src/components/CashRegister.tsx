@@ -110,6 +110,7 @@ export default function CashRegister({
 }) {
   const [query, setQuery] = useState("");
   const [brandFilter, setBrandFilter] = useState<string | null>(null);
+  const [bundlesOnly, setBundlesOnly] = useState(false);
   const [cart, setCart] = useState<CartLine[]>([]);
   /** Локальная часть номера (9 цифр), префикс +375 добавляется при отправке. */
   const [phone, setPhone] = useState("");
@@ -168,16 +169,17 @@ export default function CashRegister({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = products;
+    let list = bundlesOnly ? products.filter((p) => p.bundleComponents) : products;
     if (brandFilter) list = list.filter((p) => p.brand === brandFilter);
     if (q)
       list = list.filter(
         (p) =>
           (p.brand + " " + (p.bundleComponents ? "подарочный набор " : "") + p.name).toLowerCase().includes(q),
       );
+    if (bundlesOnly) return list;
     if (!q && !brandFilter) return list.slice(0, 8);
     return list.slice(0, 60);
-  }, [query, brandFilter, products]);
+  }, [query, brandFilter, bundlesOnly, products]);
 
   const socialPercent = (subscribe ? subscribePercent : 0) + (story ? storyPercent : 0);
 
@@ -458,14 +460,44 @@ export default function CashRegister({
     <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Выбор товара */}
       <div>
+        <button
+          type="button"
+          aria-pressed={bundlesOnly}
+          aria-controls="cash-products"
+          onClick={() => {
+            setBundlesOnly(!bundlesOnly);
+            setQuery("");
+            setBrandFilter(null);
+          }}
+          className={`mb-3 inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500 ${
+            bundlesOnly
+              ? "border-gold-500 bg-gold-500/20 text-gold-300"
+              : "border-gold-600/50 bg-ink-800 text-gold-400 hover:border-gold-500 hover:bg-gold-500/10"
+          }`}
+        >
+          <svg
+            aria-hidden="true"
+            className="h-5 w-5 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M20 12v9H4v-9M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 1 1 2.3-3.5L12 7Zm0 0h4.5a2.5 2.5 0 1 0-2.3-3.5L12 7Z" />
+          </svg>
+          Подарочные наборы
+        </button>
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Поиск товара по бренду или названию…"
+          aria-label={bundlesOnly ? "Поиск подарочного набора" : "Поиск товара"}
+          placeholder={bundlesOnly ? "Поиск по названию набора…" : "Поиск товара по бренду или названию…"}
           className="mb-3 h-11 w-full rounded-lg border border-ink-600 bg-ink-800 px-4 text-sm text-ivory focus:border-gold-500 focus:outline-none"
         />
         {/* Быстрые кнопки брендов */}
-        <div className="mb-4 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+        {!bundlesOnly && <div className="mb-4 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
           <button
             onClick={() => setBrandFilter(null)}
             className={chipCls(!brandFilter)}
@@ -481,8 +513,13 @@ export default function CashRegister({
               {b}
             </button>
           ))}
-        </div>
-        <div className="space-y-3">
+        </div>}
+        <div id="cash-products" className="space-y-3">
+          {filtered.length === 0 && (
+            <p className="px-1 text-sm text-ivory-muted">
+              {query.trim() || !bundlesOnly ? "По этому запросу ничего не найдено." : "В кассе пока нет подарочных наборов."}
+            </p>
+          )}
           {filtered.map((p) => (
             <div key={p.id} className="rounded-xl border border-ink-600/60 bg-ink-700 p-4">
               <div className="mb-2">

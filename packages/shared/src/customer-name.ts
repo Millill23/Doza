@@ -13,9 +13,10 @@ const ALLOWED = /^[А-Яа-яЁё][А-Яа-яЁё \-]*$/;
 export const CUSTOMER_NAME_ERROR =
   "Имя может содержать только русские буквы, пробел и дефис";
 
-/** Схлопнуть повторные пробелы и обрезать края. */
+/** Убрать лишние пробелы и начать имя с заглавной буквы. */
 export function normalizeCustomerName(input: string): string {
-  return (input ?? "").replace(/\s+/g, " ").trim();
+  const name = (input ?? "").replace(/\s+/g, " ").trim();
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 /** Корректно ли имя (после нормализации). */

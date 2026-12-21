@@ -51,6 +51,12 @@ test("assert возвращает нормализованное имя", () => 
   assert.equal(assertCustomerName("  Анна  Иванова "), "Анна Иванова");
 });
 
+test("имя начинается с заглавной буквы, регистр остальных букв сохраняется", () => {
+  assert.equal(assertCustomerName("  анна-мария "), "Анна-мария");
+  assert.equal(assertCustomerName("ёлка"), "Ёлка");
+  assert.equal(assertCustomerName("ИВАН"), "ИВАН");
+});
+
 test("assert бросает понятную ошибку", () => {
   assert.throws(() => assertCustomerName("Аня <3"), /только русские буквы/);
   assert.throws(() => assertCustomerName("А"), /минимум 2 символа/);
