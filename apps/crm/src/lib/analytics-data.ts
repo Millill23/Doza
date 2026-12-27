@@ -162,8 +162,11 @@ export async function topByRevenue(limit = 10, period: Period = {}) {
   };
   for (const i of orderItems)
     add(i.productId, i.product.name, i.product.brand.name, Number(i.priceByn) * i.qty);
-  for (const i of saleItems)
-    add(i.productId, i.product.name, i.product.brand.name, Number(i.priceByn) * i.qty);
+  for (const i of saleItems) {
+    if (i.productId != null && i.product) {
+      add(i.productId, i.product.name, i.product.brand.name, Number(i.priceByn) * i.qty);
+    }
+  }
 
   return [...map.values()]
     .sort((a, b) => b.revenue - a.revenue)

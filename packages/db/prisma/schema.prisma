@@ -956,12 +956,18 @@ enum OfflineSaleStatus {
   cancelled
 }
 
+enum OfflineSaleAccessory {
+  atomizer
+  gift_packaging
+}
+
 model OfflineSaleItem {
   id       Int         @id @default(autoincrement())
   saleId   Int         @map("sale_id")
   sale     OfflineSale @relation(fields: [saleId], references: [id])
-  productId Int        @map("product_id")
-  product   Product    @relation(fields: [productId], references: [id])
+  productId Int?       @map("product_id")
+  product   Product?   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  accessory OfflineSaleAccessory?
   volumeMl  Int        @map("volume_ml")
   qty       Int
   priceByn  Decimal    @map("price_byn") @db.Decimal(10, 2)

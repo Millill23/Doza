@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import {
   createOfflineSale,
@@ -20,6 +20,8 @@ import {
 } from "@doza/shared/phone";
 // Тот же движок, что и на сервере – предпросмотр обязан совпадать с чеком.
 import { priceCart } from "@doza/db/pricing";
+import type { OfflineSaleAccessory } from "@doza/db";
+import { CASH_ACCESSORIES, CASH_ACCESSORY_CODES, GIFT_PACKAGING_MIN_BYN, canGiftPackaging } from "@/lib/cash-accessories";
 
 interface VolumeOpt {
   volumeMl: number;
@@ -45,17 +47,19 @@ interface AtomizerOpt {
   name: string;
   volumeMl: number;
 }
-interface CartLine {
-  productId: number;
+type CartSelection = {
   label: string;
   volumeMl: number;
   priceByn: number;
-  qty: number;
   promoDiscount: number;
   inSuperPromo: boolean;
   atomizerId: number | null;
   isBundle?: boolean;
-}
+} & (
+  | { productId: number; accessory?: never }
+  | { productId: null; accessory: OfflineSaleAccessory }
+);
+type CartLine = CartSelection & { qty: number };
 
 function byn(n: number) {
   return `${n.toFixed(2)} BYN`;
@@ -112,6 +116,7 @@ export default function CashRegister({
   const [brandFilter, setBrandFilter] = useState<string | null>(null);
   const [bundlesOnly, setBundlesOnly] = useState(false);
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [giftPackaging, setGiftPackaging] = useState(false);
   /** Локальная часть номера (9 цифр), префикс +375 добавляется при отправке. */
   const [phone, setPhone] = useState("");
   const [balance, setBalance] = useState(0);
@@ -188,6 +193,7 @@ export default function CashRegister({
   const priced = useMemo(() => {
     const promoMap: Record<number, number> = {};
     for (const l of cart) {
+      if (l.productId == null) continue;
       promoMap[l.productId] = Math.max(
         promoMap[l.productId] ?? 0,
         l.promoDiscount || 0,
@@ -198,10 +204,10 @@ export default function CashRegister({
     );
     return priceCart({
       lines: cart.map((l) => ({
-        productId: l.productId,
+        productId: l.productId ?? undefined,
         qty: l.qty,
         unitPrice: l.priceByn,
-        fixedPrice: l.isBundle,
+        fixedPrice: Boolean(l.isBundle || l.accessory),
       })),
       vipPercent,
       socialPercent,
@@ -230,10 +236,16 @@ export default function CashRegister({
     promoCodes,
   ]);
 
-  const total = priced.gross;
-  const netTotal = priced.net;
-  const netAll = netTotal;
-  const discount = Math.round((total - netTotal) * 100) / 100;
+  const packagingQty = cart.find((l) => l.accessory === "gift_packaging")?.qty ?? 0;
+  const giftAvailable = canGiftPackaging(priced.net, packagingQty);
+  const giftApplied = giftPackaging && giftAvailable;
+  useEffect(() => {
+    if (!giftAvailable) setGiftPackaging(false);
+  }, [giftAvailable]);
+  const giftAmount = giftApplied ? CASH_ACCESSORIES.gift_packaging.priceByn : 0;
+  const total = Math.round((priced.gross - giftAmount) * 100) / 100;
+  const netAll = Math.round((priced.net - giftAmount) * 100) / 100;
+  const discount = priced.discount;
   const maxSpend = Math.min(balance, netAll);
   const effSpend = usePoints ? Math.min(spend || maxSpend, maxSpend) : 0;
   const dueAfterPoints = Math.max(0, Math.round((netAll - effSpend) * 100) / 100);
@@ -245,31 +257,45 @@ export default function CashRegister({
     : null;
   const toPay = certUse ? certUse.toPay : dueAfterPoints;
 
-  function addLine(p: ProductOpt, v: VolumeOpt) {
+  function addCartLine(line: CartSelection) {
     setCart((prev) => {
       const i = prev.findIndex(
-        (l) => l.productId === p.id && l.volumeMl === v.volumeMl,
+        (l) => l.productId === line.productId && l.volumeMl === line.volumeMl && l.accessory === line.accessory,
       );
       if (i >= 0) {
         const next = prev.slice();
         next[i] = { ...next[i], qty: next[i].qty + 1 };
         return next;
       }
-      const match = atomizers.filter((a) => a.volumeMl === v.volumeMl);
-      return [
-        ...prev,
-        {
-          productId: p.id,
-          label: `${p.brand} ${p.name}`,
-          volumeMl: v.volumeMl,
-          priceByn: v.priceByn,
-          qty: 1,
-          promoDiscount: p.discountPercent || 0,
-          inSuperPromo: p.inSuperPromo === true,
-          isBundle: Boolean(p.bundleComponents),
-          atomizerId: !p.bundleComponents && !isOfflineOnlyVolume(v.volumeMl) && match.length === 1 ? match[0].id : null,
-        },
-      ];
+      return [...prev, { ...line, qty: 1 }];
+    });
+  }
+
+  function addLine(p: ProductOpt, v: VolumeOpt) {
+    const match = atomizers.filter((a) => a.volumeMl === v.volumeMl);
+    addCartLine({
+      productId: p.id,
+      label: `${p.brand} ${p.name}`,
+      volumeMl: v.volumeMl,
+      priceByn: v.priceByn,
+      promoDiscount: p.discountPercent || 0,
+      inSuperPromo: p.inSuperPromo === true,
+      isBundle: Boolean(p.bundleComponents),
+      atomizerId: !p.bundleComponents && !isOfflineOnlyVolume(v.volumeMl) && match.length === 1 ? match[0].id : null,
+    });
+  }
+
+  function addAccessory(accessory: OfflineSaleAccessory) {
+    const { name, priceByn } = CASH_ACCESSORIES[accessory];
+    addCartLine({
+      accessory,
+      productId: null,
+      label: name,
+      volumeMl: 0,
+      priceByn,
+      promoDiscount: 0,
+      inSuperPromo: false,
+      atomizerId: null,
     });
   }
 
@@ -331,6 +357,7 @@ export default function CashRegister({
 
   function resetCart() {
     setCart([]);
+    setGiftPackaging(false);
 
     setPhone("");
     setBalance(0);
@@ -378,12 +405,13 @@ export default function CashRegister({
     startTransition(async () => {
       try {
         const res = await createOfflineSale({
-          items: cart.map((l) => ({
+          items: cart.map((l) => l.productId == null ? { accessory: l.accessory, qty: l.qty } : {
             productId: l.productId,
             volumeMl: l.volumeMl,
             qty: l.qty,
             atomizerId: l.atomizerId,
-          })),
+          }),
+          giftPackaging: giftApplied,
 
           // Отправляем номер, только если клиент реально найден: касса больше
           // не заводит клиентов на лету – регистрация живёт в одном месте.
@@ -460,6 +488,19 @@ export default function CashRegister({
     <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Выбор товара */}
       <div>
+        <div className="mb-3 flex flex-wrap gap-2">
+          {CASH_ACCESSORY_CODES.map((code) => (
+            <button
+              key={code}
+              type="button"
+              onClick={() => addAccessory(code)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-ink-600 bg-ink-800 px-3 py-2 text-sm text-ivory transition-colors hover:border-gold-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500"
+            >
+              <span aria-hidden="true" className="text-gold-400">+</span>
+              {CASH_ACCESSORIES[code].name} · {byn(CASH_ACCESSORIES[code].priceByn)}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           aria-pressed={bundlesOnly}
@@ -559,20 +600,40 @@ export default function CashRegister({
         ) : (
           <ul className="space-y-2">
             {cart.map((l, idx) => (
-              <li key={`${l.productId}-${l.volumeMl}`} className="rounded-lg border border-ink-600/40 px-2 py-2">
+              <li key={l.accessory ?? `${l.productId}-${l.volumeMl}`} className="rounded-lg border border-ink-600/40 px-2 py-2">
                 <div className="flex items-center gap-2 text-sm">
                   <div className="flex-1">
                     <div className="text-ivory">{l.label}</div>
-                    <div className="text-xs text-ivory-faint">{l.isBundle ? "Набор" : l.volumeMl + " мл"} · {byn(l.priceByn)}</div>
+                    <div className="text-xs text-ivory-faint">
+                      {!l.accessory && <>{l.isBundle ? "Набор" : l.volumeMl + " мл"} · </>}
+                      {byn(l.priceByn)}
+                    </div>
                   </div>
                   <div className="flex items-center gap-1">
                     <button onClick={() => setQty(idx, l.qty - 1)} className="h-7 w-7 rounded border border-ink-600 text-ivory-muted hover:border-gold-500">−</button>
                     <span className="w-6 text-center">{l.qty}</span>
                     <button onClick={() => setQty(idx, l.qty + 1)} className="h-7 w-7 rounded border border-ink-600 text-ivory-muted hover:border-gold-500">+</button>
                   </div>
-                  <span className="w-20 text-right text-gold-400">{byn(l.priceByn * l.qty)}</span>
+                  <span className="w-20 text-right text-gold-400">
+                    {byn(l.priceByn * l.qty - (l.accessory === "gift_packaging" ? giftAmount : 0))}
+                  </span>
                 </div>
-                {!l.isBundle && atomizers.some((a) => a.volumeMl === l.volumeMl) && (
+                {l.accessory === "gift_packaging" && (
+                  giftAvailable ? (
+                    <label className="mt-2 flex min-h-8 items-center gap-2 text-xs text-ivory-muted">
+                      <input
+                        type="checkbox"
+                        checked={giftApplied}
+                        onChange={(e) => setGiftPackaging(e.target.checked)}
+                        className="accent-gold-500"
+                      />
+                      Одна упаковка в подарок
+                    </label>
+                  ) : (
+                    <p className="mt-2 text-xs text-ivory-faint">В подарок при покупке от {GIFT_PACKAGING_MIN_BYN} BYN</p>
+                  )
+                )}
+                {!l.accessory && !l.isBundle && atomizers.some((a) => a.volumeMl === l.volumeMl) && (
                   <select
                     value={l.atomizerId ?? ""}
                     onChange={(e) =>

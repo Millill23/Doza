@@ -1,6 +1,6 @@
 "use server";
 
-import { prisma } from "@doza/db";
+import { prisma, type OfflineSaleAccessory } from "@doza/db";
 import { getBalance, earnPoints, spendPoints } from "@doza/db/loyalty";
 import {
   pickActivePromo,
@@ -28,6 +28,7 @@ import { sendSms } from "@doza/shared/sms";
 import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/session";
 import { notifyTelegram, tgEscape } from "@/lib/telegram";
+import { CASH_ACCESSORIES, CASH_ACCESSORY_CODES, canGiftPackaging } from "@/lib/cash-accessories";
 
 /** Отказ, понятный продавцу. Форма ответа общая с успешной веткой. */
 function fail(error: string) {
@@ -86,12 +87,15 @@ function fmtPoints(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, "");
 }
 
-export interface CashItemInput {
+interface CashProductInput {
   productId: number;
   volumeMl: number;
   qty: number;
   atomizerId?: number | null;
+  accessory?: never;
 }
+
+type CashItemInput = CashProductInput | { accessory: OfflineSaleAccessory; qty: number };
 
 /** Поиск клиента по телефону + баланс баллов. */
 export async function lookupCustomer(phoneRaw: string) {
@@ -144,6 +148,7 @@ export async function lookupCustomer(phoneRaw: string) {
 
 interface CreateSaleInput {
   items: CashItemInput[];
+  giftPackaging?: boolean;
   /** Номер уже зарегистрированного клиента. Незнакомый номер просто игнорируется. */
   phone?: string;
   loyaltySpend?: number;
@@ -193,20 +198,33 @@ export async function createOfflineSale(input: CreateSaleInput) {
   // поэтому и списать баллы на их покупку здесь невозможно.
   const items = Array.isArray(input.items) ? input.items : [];
   if (items.length === 0) throw new Error("Корзина пуста");
+  const products = items.filter((i): i is CashProductInput => i.accessory === undefined);
 
   // Пересчёт цен на сервере
-  const volumeRecords = await prisma.productVolume.findMany({
+  const volumeRecords = products.length ? await prisma.productVolume.findMany({
     where: {
       isActive: true,
       product: { isArchived: false },
-      OR: items.map((i) => ({ productId: i.productId, volumeMl: i.volumeMl })),
+      OR: products.map((i) => ({ productId: i.productId, volumeMl: i.volumeMl })),
     },
     include: { product: { include: { brand: true, bundleComponents: bundleComponentsInclude } } },
-  });
+  }) : [];
   const volumeMap = new Map(volumeRecords.map((v) => [`${v.productId}:${v.volumeMl}`, v]));
 
-  let total = 0;
   const resolved = items.map((i) => {
+    if (i.accessory !== undefined) {
+      if (!CASH_ACCESSORY_CODES.includes(i.accessory)) throw new Error("Позиция недоступна");
+      if (!Number.isSafeInteger(i.qty) || i.qty < 1) throw new Error("Некорректное количество товара");
+      return {
+        ...CASH_ACCESSORIES[i.accessory],
+        accessory: i.accessory,
+        productId: null,
+        volumeMl: 0,
+        qty: i.qty,
+        atomizerId: null,
+        bundleComponents: undefined,
+      };
+    }
     const record = volumeMap.get(`${i.productId}:${i.volumeMl}`);
     if (!record) throw new Error("Позиция недоступна");
     const qty = Math.max(1, Math.floor(i.qty || 1));
@@ -214,10 +232,9 @@ export async function createOfflineSale(input: CreateSaleInput) {
     const priceByn = Number(record.priceByn);
     const bundleComponents = snapshotBundle(record.product.bundleComponents);
     const name = `${record.product.brand.name} ${record.product.name}`;
-    total += priceByn * qty;
-    return { ...i, qty, priceByn, name, bundleComponents, atomizerId: bundleComponents ? null : i.atomizerId };
+    return { ...i, accessory: null, qty, priceByn, name, bundleComponents, atomizerId: bundleComponents ? null : i.atomizerId };
   });
-  total = Math.round(total * 100) / 100;
+  const productIds = [...new Set(products.map((i) => i.productId))];
 
   // Клиент (опционально)
   let customerId: number | null = null;
@@ -261,7 +278,7 @@ export async function createOfflineSale(input: CreateSaleInput) {
     getGlobalPromo(),
     getActiveSuperPromo(),
     prisma.promo.findMany({
-      where: { productId: { in: resolved.map((r) => r.productId) } },
+      where: { productId: { in: productIds } },
       select: {
         productId: true,
         discountPercent: true,
@@ -280,16 +297,16 @@ export async function createOfflineSale(input: CreateSaleInput) {
     promosByProduct.set(pr.productId, arr);
   }
   const productPromoPercent: Record<number, number> = {};
-  for (const r of resolved) {
+  for (const productId of productIds) {
     const promo = pickActivePromo(
-      (promosByProduct.get(r.productId) ?? []).map((pr) => ({
+      (promosByProduct.get(productId) ?? []).map((pr) => ({
         discountPercent: pr.discountPercent != null ? Number(pr.discountPercent) : null,
         cashbackPercent: pr.cashbackPercent != null ? Number(pr.cashbackPercent) : null,
         startsAt: pr.startsAt,
         endsAt: pr.endsAt,
       })),
     );
-    productPromoPercent[r.productId] = promo.discountPercent;
+    productPromoPercent[productId] = promo.discountPercent;
   }
 
   // Скидку по памятной дате применяем, только если продавец её включил:
@@ -301,10 +318,10 @@ export async function createOfflineSale(input: CreateSaleInput) {
 
   const priced = priceCart({
     lines: resolved.map((r) => ({
-      productId: r.productId,
+      productId: r.productId ?? undefined,
       qty: r.qty,
       unitPrice: r.priceByn,
-      fixedPrice: Boolean(r.bundleComponents),
+      fixedPrice: Boolean(r.bundleComponents || r.accessory),
     })),
     vipPercent: vipPct,
     socialPercent: socialPct,
@@ -315,10 +332,21 @@ export async function createOfflineSale(input: CreateSaleInput) {
     allProductsPromoPercent: globalPromo.discountPercent,
     superPromo,
   });
-  const netTotal = priced.net;
-
-  const saleTotal = netTotal;
-  const totalDiscount = Math.round((total - netTotal) * 100) / 100;
+  const packagingQty = resolved.reduce((qty, line) => qty + (line.accessory === "gift_packaging" ? line.qty : 0), 0);
+  const giftIndex = input.giftPackaging && canGiftPackaging(priced.net, packagingQty)
+    ? resolved.findIndex((line) => line.accessory === "gift_packaging")
+    : -1;
+  if (input.giftPackaging && giftIndex < 0) {
+    throw new Error("Подарочная упаковка бесплатна при покупке от 150 BYN");
+  }
+  const receiptLines = resolved.flatMap((line, index) => {
+    if (index !== giftIndex) return [line];
+    const free = { ...line, qty: 1, priceByn: 0 };
+    return line.qty === 1 ? [free] : [{ ...line, qty: line.qty - 1 }, free];
+  });
+  const giftAmount = giftIndex >= 0 ? CASH_ACCESSORIES.gift_packaging.priceByn : 0;
+  const saleTotal = Math.round((priced.net - giftAmount) * 100) / 100;
+  const totalDiscount = priced.discount;
 
   // Списание баллов – требует подтверждения кодом из SMS
   let loyaltySpent = 0;
@@ -391,8 +419,9 @@ export async function createOfflineSale(input: CreateSaleInput) {
         loyaltySpentByn: loyaltySpent,
         closedAt: new Date(),
         items: {
-          create: resolved.map((r) => ({
+          create: receiptLines.map((r) => ({
             productId: r.productId,
+            accessory: r.accessory,
             volumeMl: r.volumeMl,
             qty: r.qty,
             priceByn: r.priceByn,
@@ -461,13 +490,14 @@ export async function createOfflineSale(input: CreateSaleInput) {
     const days = await getSetting("loyalty_days", 180);
     // Процент берётся по каждому товару отдельно – включая повышенный кешбек
     // акции, как обещает витрина.
-    const rates = await getCashbackRates(resolved.map((r) => r.productId));
-    // Кешбек считается со всей суммы покупки и не зависит от способа оплаты:
+    const rates = await getCashbackRates(productIds);
+    // Кешбек за товары каталога не зависит от способа оплаты:
     // оплата баллами даёт такой же кешбек, как наличные или карта.
     const cashback =
       Math.round(
         priced.lineNet.reduce((sum, lineNet, i) => {
-          const pct = rates[resolved[i].productId] ?? 0;
+          const productId = resolved[i].productId;
+          const pct = productId == null ? 0 : (rates[productId] ?? 0);
           return sum + lineNet * (pct / 100);
         }, 0) * 100,
       ) / 100;
@@ -511,31 +541,20 @@ export async function createOfflineSale(input: CreateSaleInput) {
 
   // TG-оповещение о продаже (не блокирует ответ при сбое)
   try {
-    const prods = await prisma.product.findMany({
-      where: { id: { in: resolved.map((r) => r.productId) } },
-      select: { id: true, name: true, brand: { select: { name: true } } },
-    });
-    // Всё, что пришло от людей (названия, имена), экранируем – иначе символ
-    // «<» в данных ломает разметку и Telegram отклоняет сообщение целиком.
-    const nameMap = new Map(
-      prods.map((p) => [p.id, tgEscape(`${p.brand.name} ${p.name}`)]),
-    );
     const [seller, actor] = await Promise.all([
       prisma.crmUser.findUnique({ where: { id: sellerId }, select: { name: true } }),
       createdById
         ? prisma.crmUser.findUnique({ where: { id: createdById }, select: { name: true } })
         : Promise.resolve(null),
     ]);
-    const lines = resolved
-      .map(
-        (r) =>
-          `• ${nameMap.get(r.productId) ?? "?"} – ${r.bundleComponents ? "набор" : r.volumeMl + " мл"} ×${r.qty} = ${(
-            r.priceByn * r.qty
-          ).toFixed(2)} BYN`,
-      )
+    const lines = receiptLines
+      .map((r) => {
+        const unit = r.accessory ? "" : ` – ${r.bundleComponents ? "набор" : r.volumeMl + " мл"}`;
+        return `• ${tgEscape(r.name)}${unit} ×${r.qty} = ${(r.priceByn * r.qty).toFixed(2)} BYN`;
+      })
       .join("\n");
     const allLines = lines;
-    const grossAll = total;
+    const grossAll = priced.gross - giftAmount;
     const customerLine = customerId
       ? `${tgEscape(customerName ?? "")} (${toStoredPhone(input.phone ?? "")})`
       : "без клиента";

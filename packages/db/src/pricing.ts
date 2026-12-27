@@ -12,11 +12,11 @@
 
 /** Позиция чека. */
 export interface PricingLine {
-  productId: number;
+  productId?: number;
   qty: number;
   /** Цена за единицу до скидок. */
   unitPrice: number;
-  /** Цена уже задана за готовый набор. */
+  /** Цена задана без скидок, например за готовый набор или аксессуар. */
   fixedPrice?: boolean;
   /**
    * Скидка допродажи, % – только для этой строки.
@@ -131,7 +131,7 @@ function clampPercent(p: number | undefined): number {
  * товары» или предложение допродажи. Берём максимум – они не складываются.
  */
 function promoFor(input: PricingInput, line: PricingLine): number {
-  const own = input.productPromoPercent?.[line.productId] ?? 0;
+  const own = line.productId == null ? 0 : (input.productPromoPercent?.[line.productId] ?? 0);
   return Math.max(
     clampPercent(input.allProductsPromoPercent),
     clampPercent(own),
@@ -194,7 +194,7 @@ function superScenario(
     const pct = l.fixedPrice ? 0 : promoFor(input, l);
     const unit = unitAfter(l.unitPrice, pct);
     lineNet.push(r2(unit * l.qty));
-    if (!l.fixedPrice && rule.isEligible(l.productId)) {
+    if (!l.fixedPrice && l.productId != null && rule.isEligible(l.productId)) {
       eligible.push({ lineIndex: i, price: unit, qty: l.qty });
       eligibleQty += l.qty;
     }

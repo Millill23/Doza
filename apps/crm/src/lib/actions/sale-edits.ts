@@ -37,6 +37,7 @@ export async function cancelOfflineSale(saleId: number, reason: string) {
     loyaltySpentByn: Number(sale.loyaltySpentByn),
     items: sale.items.map((i) => ({
       productId: i.productId,
+      accessory: i.accessory,
       volumeMl: i.volumeMl,
       qty: i.qty,
       priceByn: Number(i.priceByn),

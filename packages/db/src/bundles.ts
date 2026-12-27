@@ -46,11 +46,13 @@ export function readBundle(value: Prisma.JsonValue | undefined): BundlePart[] {
 }
 
 export function physicalStockLines(
-  line: { productId: number; volumeMl: number; qty: number },
+  line: { productId: number | null; volumeMl: number; qty: number },
   bundle?: BundlePart[],
   label = "",
 ): StockLine[] {
-  if (!bundle?.length) return [{ ...line, label }];
+  const { productId } = line;
+  if (productId == null) return [];
+  if (!bundle?.length) return [{ ...line, productId, label }];
   return bundle.map((part) => ({ ...part, qty: line.qty }));
 }
 
