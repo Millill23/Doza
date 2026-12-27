@@ -28,7 +28,7 @@ import { sendSms } from "@doza/shared/sms";
 import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/session";
 import { notifyTelegram, tgEscape } from "@/lib/telegram";
-import { CASH_ACCESSORIES, CASH_ACCESSORY_CODES, canGiftPackaging } from "@/lib/cash-accessories";
+import { CASH_GIFT_PACKAGING, canGiftPackaging, cashAccessoryName, cashAccessoryOption } from "@/lib/cash-accessories";
 
 /** Отказ, понятный продавцу. Форма ответа общая с успешной веткой. */
 function fail(error: string) {
@@ -95,7 +95,7 @@ interface CashProductInput {
   accessory?: never;
 }
 
-type CashItemInput = CashProductInput | { accessory: OfflineSaleAccessory; qty: number };
+type CashItemInput = CashProductInput | { accessory: OfflineSaleAccessory; volumeMl?: number; qty: number };
 
 /** Поиск клиента по телефону + баланс баллов. */
 export async function lookupCustomer(phoneRaw: string) {
@@ -213,13 +213,14 @@ export async function createOfflineSale(input: CreateSaleInput) {
 
   const resolved = items.map((i) => {
     if (i.accessory !== undefined) {
-      if (!CASH_ACCESSORY_CODES.includes(i.accessory)) throw new Error("Позиция недоступна");
+      const option = cashAccessoryOption(i.accessory, i.volumeMl);
+      if (!option) throw new Error("Позиция недоступна");
       if (!Number.isSafeInteger(i.qty) || i.qty < 1) throw new Error("Некорректное количество товара");
       return {
-        ...CASH_ACCESSORIES[i.accessory],
+        ...option,
+        name: cashAccessoryName(i.accessory, option.volumeMl),
         accessory: i.accessory,
         productId: null,
-        volumeMl: 0,
         qty: i.qty,
         atomizerId: null,
         bundleComponents: undefined,
@@ -344,7 +345,7 @@ export async function createOfflineSale(input: CreateSaleInput) {
     const free = { ...line, qty: 1, priceByn: 0 };
     return line.qty === 1 ? [free] : [{ ...line, qty: line.qty - 1 }, free];
   });
-  const giftAmount = giftIndex >= 0 ? CASH_ACCESSORIES.gift_packaging.priceByn : 0;
+  const giftAmount = giftIndex >= 0 ? CASH_GIFT_PACKAGING.priceByn : 0;
   const saleTotal = Math.round((priced.net - giftAmount) * 100) / 100;
   const totalDiscount = priced.discount;
 

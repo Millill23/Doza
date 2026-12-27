@@ -5,7 +5,7 @@ import { prisma } from "@doza/db";
 import { formatByn } from "@doza/shared";
 import { requireRole } from "@/lib/session";
 import CancelSale from "@/components/CancelSale";
-import { CASH_ACCESSORIES } from "@/lib/cash-accessories";
+import { cashAccessoryName } from "@/lib/cash-accessories";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +73,7 @@ export default async function SaleDetailPage({
                 <li key={i.id} className="flex justify-between py-3 text-sm">
                   <span className="text-ivory">
                     {i.accessory
-                      ? CASH_ACCESSORIES[i.accessory].name
+                      ? cashAccessoryName(i.accessory, i.volumeMl)
                       : i.product && `${i.product.brand.name} – ${i.product.name}, ${i.bundleComponents ? "набор" : i.volumeMl + " мл"}`}
                     {" × "}{i.qty}
                     {i.accessory === "gift_packaging" && Number(i.priceByn) === 0 && " (в подарок)"}

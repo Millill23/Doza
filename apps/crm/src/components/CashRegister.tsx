@@ -21,7 +21,13 @@ import {
 // Тот же движок, что и на сервере – предпросмотр обязан совпадать с чеком.
 import { priceCart } from "@doza/db/pricing";
 import type { OfflineSaleAccessory } from "@doza/db";
-import { CASH_ACCESSORIES, CASH_ACCESSORY_CODES, GIFT_PACKAGING_MIN_BYN, canGiftPackaging } from "@/lib/cash-accessories";
+import {
+  CASH_ATOMIZERS,
+  CASH_GIFT_PACKAGING,
+  GIFT_PACKAGING_MIN_BYN,
+  canGiftPackaging,
+  cashAccessoryName,
+} from "@/lib/cash-accessories";
 
 interface VolumeOpt {
   volumeMl: number;
@@ -60,6 +66,12 @@ type CartSelection = {
   | { productId: null; accessory: OfflineSaleAccessory }
 );
 type CartLine = CartSelection & { qty: number };
+
+const CASH_SECTIONS = [
+  { id: "products", label: "Все товары" },
+  { id: "bundles", label: "Подарочные наборы" },
+  { id: "atomizers", label: "Атомайзеры" },
+] as const;
 
 function byn(n: number) {
   return `${n.toFixed(2)} BYN`;
@@ -114,7 +126,8 @@ export default function CashRegister({
 }) {
   const [query, setQuery] = useState("");
   const [brandFilter, setBrandFilter] = useState<string | null>(null);
-  const [bundlesOnly, setBundlesOnly] = useState(false);
+  const [section, setSection] = useState<(typeof CASH_SECTIONS)[number]["id"]>("products");
+  const bundlesOnly = section === "bundles";
   const [cart, setCart] = useState<CartLine[]>([]);
   const [giftPackaging, setGiftPackaging] = useState(false);
   /** Локальная часть номера (9 цифр), префикс +375 добавляется при отправке. */
@@ -242,7 +255,7 @@ export default function CashRegister({
   useEffect(() => {
     if (!giftAvailable) setGiftPackaging(false);
   }, [giftAvailable]);
-  const giftAmount = giftApplied ? CASH_ACCESSORIES.gift_packaging.priceByn : 0;
+  const giftAmount = giftApplied ? CASH_GIFT_PACKAGING.priceByn : 0;
   const total = Math.round((priced.gross - giftAmount) * 100) / 100;
   const netAll = Math.round((priced.net - giftAmount) * 100) / 100;
   const discount = priced.discount;
@@ -285,14 +298,12 @@ export default function CashRegister({
     });
   }
 
-  function addAccessory(accessory: OfflineSaleAccessory) {
-    const { name, priceByn } = CASH_ACCESSORIES[accessory];
+  function addAccessory(accessory: OfflineSaleAccessory, option: { volumeMl: number; priceByn: number }) {
     addCartLine({
+      ...option,
       accessory,
       productId: null,
-      label: name,
-      volumeMl: 0,
-      priceByn,
+      label: cashAccessoryName(accessory, option.volumeMl),
       promoDiscount: 0,
       inSuperPromo: false,
       atomizerId: null,
@@ -405,7 +416,7 @@ export default function CashRegister({
     startTransition(async () => {
       try {
         const res = await createOfflineSale({
-          items: cart.map((l) => l.productId == null ? { accessory: l.accessory, qty: l.qty } : {
+          items: cart.map((l) => l.productId == null ? { accessory: l.accessory, volumeMl: l.volumeMl, qty: l.qty } : {
             productId: l.productId,
             volumeMl: l.volumeMl,
             qty: l.qty,
@@ -488,106 +499,115 @@ export default function CashRegister({
     <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Выбор товара */}
       <div>
-        <div className="mb-3 flex flex-wrap gap-2">
-          {CASH_ACCESSORY_CODES.map((code) => (
+        <div role="group" aria-label="Разделы кассы" className="mb-3 flex flex-wrap gap-2">
+          {CASH_SECTIONS.map(({ id, label }) => (
             <button
-              key={code}
+              key={id}
               type="button"
-              onClick={() => addAccessory(code)}
-              className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-ink-600 bg-ink-800 px-3 py-2 text-sm text-ivory transition-colors hover:border-gold-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500"
+              aria-pressed={section === id}
+              aria-controls="cash-products"
+              onClick={() => {
+                if (section === id) return;
+                setSection(id);
+                setQuery("");
+                setBrandFilter(null);
+              }}
+              className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500 ${
+                section === id
+                  ? "border-gold-500 bg-gold-500/20 text-gold-300"
+                  : "border-ink-600 bg-ink-800 text-ivory-muted hover:border-gold-500 hover:text-gold-300"
+              }`}
             >
-              <span aria-hidden="true" className="text-gold-400">+</span>
-              {CASH_ACCESSORIES[code].name} · {byn(CASH_ACCESSORIES[code].priceByn)}
+              {label}
             </button>
           ))}
         </div>
         <button
           type="button"
-          aria-pressed={bundlesOnly}
-          aria-controls="cash-products"
-          onClick={() => {
-            setBundlesOnly(!bundlesOnly);
-            setQuery("");
-            setBrandFilter(null);
-          }}
-          className={`mb-3 inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500 ${
-            bundlesOnly
-              ? "border-gold-500 bg-gold-500/20 text-gold-300"
-              : "border-gold-600/50 bg-ink-800 text-gold-400 hover:border-gold-500 hover:bg-gold-500/10"
-          }`}
+          onClick={() => addAccessory("gift_packaging", CASH_GIFT_PACKAGING)}
+          className="mb-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-ink-600 bg-ink-800 px-3 py-2 text-sm text-ivory transition-colors hover:border-gold-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500"
         >
-          <svg
-            aria-hidden="true"
-            className="h-5 w-5 shrink-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M20 12v9H4v-9M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 1 1 2.3-3.5L12 7Zm0 0h4.5a2.5 2.5 0 1 0-2.3-3.5L12 7Z" />
-          </svg>
-          Подарочные наборы
+          <span aria-hidden="true" className="text-gold-400">+</span>
+          {cashAccessoryName("gift_packaging", 0)} · {byn(CASH_GIFT_PACKAGING.priceByn)}
         </button>
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label={bundlesOnly ? "Поиск подарочного набора" : "Поиск товара"}
-          placeholder={bundlesOnly ? "Поиск по названию набора…" : "Поиск товара по бренду или названию…"}
-          className="mb-3 h-11 w-full rounded-lg border border-ink-600 bg-ink-800 px-4 text-sm text-ivory focus:border-gold-500 focus:outline-none"
-        />
-        {/* Быстрые кнопки брендов */}
-        {!bundlesOnly && <div className="mb-4 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-          <button
-            onClick={() => setBrandFilter(null)}
-            className={chipCls(!brandFilter)}
-          >
-            Все
-          </button>
-          {brands.map((b) => (
-            <button
-              key={b}
-              onClick={() => setBrandFilter(brandFilter === b ? null : b)}
-              className={chipCls(brandFilter === b)}
-            >
-              {b}
-            </button>
-          ))}
-        </div>}
-        <div id="cash-products" className="space-y-3">
-          {filtered.length === 0 && (
-            <p className="px-1 text-sm text-ivory-muted">
-              {query.trim() || !bundlesOnly ? "По этому запросу ничего не найдено." : "В кассе пока нет подарочных наборов."}
-            </p>
-          )}
-          {filtered.map((p) => (
-            <div key={p.id} className="rounded-xl border border-ink-600/60 bg-ink-700 p-4">
-              <div className="mb-2">
-                <span className="text-[11px] uppercase tracking-wide text-gold-500">
-                  {p.bundleComponents ? "Подарочный набор DOZA" : p.brand}
-                </span>
-                <div className="font-serif text-base text-ivory">{p.name}</div>
-                {p.bundleComponents && (
-                  <div className="mt-1 text-xs text-ivory-muted">
-                    {p.bundleComponents.map((part) => part.label + " " + part.volumeMl + " мл").join(" · ")}
-                  </div>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {p.volumes.map((v) => (
+        <div id="cash-products">
+          {section === "atomizers" ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {CASH_ATOMIZERS.map((option) => (
+                <button
+                  key={option.volumeMl}
+                  type="button"
+                  onClick={() => addAccessory("atomizer", option)}
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-ink-600/60 bg-ink-700 px-4 py-3 text-left text-sm text-ivory transition-colors hover:border-gold-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500"
+                >
+                  <span>{option.volumeMl} мл</span>
+                  <span className="text-gold-400">{byn(option.priceByn)}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label={bundlesOnly ? "Поиск подарочного набора" : "Поиск товара"}
+                placeholder={bundlesOnly ? "Поиск по названию набора…" : "Поиск товара по бренду или названию…"}
+                className="mb-3 h-11 w-full rounded-lg border border-ink-600 bg-ink-800 px-4 text-sm text-ivory focus:border-gold-500 focus:outline-none"
+              />
+              {/* Быстрые кнопки брендов */}
+              {!bundlesOnly && <div className="mb-4 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                <button
+                  onClick={() => setBrandFilter(null)}
+                  className={chipCls(!brandFilter)}
+                >
+                  Все
+                </button>
+                {brands.map((b) => (
                   <button
-                    key={v.volumeMl}
-                    onClick={() => addLine(p, v)}
-                    disabled={p.soldOut}
-                    className="rounded-lg border border-ink-600 px-3 py-1.5 text-xs text-ivory-muted transition-colors hover:border-gold-500 hover:text-gold-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    key={b}
+                    onClick={() => setBrandFilter(brandFilter === b ? null : b)}
+                    className={chipCls(brandFilter === b)}
                   >
-                    {p.soldOut ? "Нет в наличии" : p.bundleComponents ? "Набор" : v.volumeMl + " мл" + (isOfflineOnlyVolume(v.volumeMl) ? " (остаток)" : "")} · {byn(v.priceByn)}
+                    {b}
                   </button>
                 ))}
+              </div>}
+              <div className="space-y-3">
+                {filtered.length === 0 && (
+                  <p className="px-1 text-sm text-ivory-muted">
+                    {query.trim() || !bundlesOnly ? "По этому запросу ничего не найдено." : "В кассе пока нет подарочных наборов."}
+                  </p>
+                )}
+                {filtered.map((p) => (
+                  <div key={p.id} className="rounded-xl border border-ink-600/60 bg-ink-700 p-4">
+                    <div className="mb-2">
+                      <span className="text-[11px] uppercase tracking-wide text-gold-500">
+                        {p.bundleComponents ? "Подарочный набор DOZA" : p.brand}
+                      </span>
+                      <div className="font-serif text-base text-ivory">{p.name}</div>
+                      {p.bundleComponents && (
+                        <div className="mt-1 text-xs text-ivory-muted">
+                          {p.bundleComponents.map((part) => part.label + " " + part.volumeMl + " мл").join(" · ")}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {p.volumes.map((v) => (
+                        <button
+                          key={v.volumeMl}
+                          onClick={() => addLine(p, v)}
+                          disabled={p.soldOut}
+                          className="rounded-lg border border-ink-600 px-3 py-1.5 text-xs text-ivory-muted transition-colors hover:border-gold-500 hover:text-gold-300 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {p.soldOut ? "Нет в наличии" : p.bundleComponents ? "Набор" : v.volumeMl + " мл" + (isOfflineOnlyVolume(v.volumeMl) ? " (остаток)" : "")} · {byn(v.priceByn)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
-          ))}
+            </>
+          )}
         </div>
       </div>
 
@@ -600,7 +620,7 @@ export default function CashRegister({
         ) : (
           <ul className="space-y-2">
             {cart.map((l, idx) => (
-              <li key={l.accessory ?? `${l.productId}-${l.volumeMl}`} className="rounded-lg border border-ink-600/40 px-2 py-2">
+              <li key={`${l.accessory ?? l.productId}-${l.volumeMl}`} className="rounded-lg border border-ink-600/40 px-2 py-2">
                 <div className="flex items-center gap-2 text-sm">
                   <div className="flex-1">
                     <div className="text-ivory">{l.label}</div>
